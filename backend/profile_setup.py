@@ -120,6 +120,9 @@ class ProposalStore:
         self._evict_expired()
         return self._items.pop(proposal_id, None)
 
+    def clear(self) -> None:
+        self._items.clear()
+
 
 def _parse_json_object(raw: str | None) -> dict[str, Any] | None:
     if not raw:

@@ -7,6 +7,7 @@ import {
   Loader2,
   Mic,
   Plus,
+  RotateCcw,
   Square,
   Trash2,
   X,
@@ -18,6 +19,7 @@ import {
   deleteProfile,
   proposeProfileSetupText,
   proposeProfileSetupVoice,
+  resetDemoData,
   updateProfile,
 } from '../api'
 import { type RecordedClip, useAudioRecorder } from '../hooks/useAudioRecorder'
@@ -38,7 +40,9 @@ interface AdminPanelProps {
   profiles: Profile[]
   activeProfileId: string | null
   currentMemberId: number | null
+  demoMode: boolean
   onProfilesChanged: (nextProfiles: Profile[]) => void
+  onDemoResetComplete: (seededProfiles: Profile[]) => void
   onMakeActive: (profileId: string) => void
   onActiveProfileDeleted: (remainingProfiles: Profile[]) => void
   onFamilyMembersChanged: (profileId: string, members: FamilyMember[]) => void
@@ -58,7 +62,9 @@ export function AdminPanel({
   profiles,
   activeProfileId,
   currentMemberId,
+  demoMode,
   onProfilesChanged,
+  onDemoResetComplete,
   onMakeActive,
   onActiveProfileDeleted,
   onFamilyMembersChanged,
@@ -97,6 +103,8 @@ export function AdminPanel({
   const [pendingSwitchId, setPendingSwitchId] = useState<string | null>(null)
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
   const [needsForceDeleteId, setNeedsForceDeleteId] = useState<string | null>(null)
+  const [showDemoResetConfirm, setShowDemoResetConfirm] = useState(false)
+  const [isResettingDemo, setIsResettingDemo] = useState(false)
 
   const targetIdOrNull = setupTarget === 'new' ? null : setupTarget
 
@@ -186,6 +194,26 @@ export function AdminPanel({
       )
     } finally {
       setIsConfirming(false)
+    }
+  }
+
+  async function handleConfirmDemoReset() {
+    setAdminError(null)
+    setAdminStatus(null)
+    setIsResettingDemo(true)
+    try {
+      const result = await resetDemoData()
+      setShowDemoResetConfirm(false)
+      setProposal(null)
+      setShowManualForm(false)
+      onDemoResetComplete(result.profiles)
+      setAdminStatus(result.summary)
+    } catch (err) {
+      setAdminError(
+        err instanceof ApiRequestError ? err.message : 'Could not reset demo data.',
+      )
+    } finally {
+      setIsResettingDemo(false)
     }
   }
 
@@ -844,6 +872,71 @@ export function AdminPanel({
             </button>
           </div>
         </form>
+      )}
+
+      {demoMode && (
+        <div className="admin-card demo-reset-card">
+          <div className="demo-reset-header">
+            <div>
+              <h3 className="admin-card-title">Demo data (dev mode)</h3>
+              <p className="admin-card-sub">
+                Wipes all spaces, tasks, khata, and family data and seeds clean demo spaces
+                (Student, Jewellery Business, Sri Sai Kirana, Home Family).
+              </p>
+            </div>
+            {!showDemoResetConfirm && (
+              <button
+                type="button"
+                className="subtle-action-button danger-text"
+                onClick={() => {
+                  setAdminError(null)
+                  setShowDemoResetConfirm(true)
+                }}
+                disabled={isResettingDemo}
+              >
+                <RotateCcw size={14} strokeWidth={2} />
+                <span>Reset demo data</span>
+              </button>
+            )}
+          </div>
+
+          {showDemoResetConfirm && (
+            <div className="demo-reset-confirm" role="alertdialog" aria-label="Confirm demo reset">
+              <p className="demo-reset-confirm-text">
+                Wipe all current spaces, tasks, khata entries, and family members and re-seed clean
+                demo data? This cannot be undone.
+              </p>
+              <div className="demo-reset-confirm-actions">
+                <button
+                  type="button"
+                  className="briefing-button compact-btn"
+                  onClick={() => void handleConfirmDemoReset()}
+                  disabled={isResettingDemo}
+                >
+                  {isResettingDemo ? (
+                    <>
+                      <Loader2 className="icon-spin" size={13} strokeWidth={2} />
+                      <span>Resetting...</span>
+                    </>
+                  ) : (
+                    <>
+                      <RotateCcw size={13} strokeWidth={2} />
+                      <span>Confirm reset</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="subtle-action-button"
+                  onClick={() => setShowDemoResetConfirm(false)}
+                  disabled={isResettingDemo}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       )}
     </section>
   )

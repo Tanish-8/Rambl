@@ -212,6 +212,9 @@ class FamilyCaptureProposalStore:
         self._evict_expired()
         return self._items.pop(proposal_id, None)
 
+    def clear(self) -> None:
+        self._items.clear()
+
 
 __all__ = [
     "FamilyCaptureProposalStore",

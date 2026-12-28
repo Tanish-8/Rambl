@@ -354,10 +354,12 @@ def _build_extraction_system_prompt(
             "repu/kal/tomorrow -> 'tomorrow'; else 'later'.\n"
             "- Set reminder_at (+05:30 ISO) ONLY when an explicit clock time is spoken "
             "(e.g. 'repu morning 9 ki' -> tomorrow 09:00:00+05:30). Else null.\n"
-            "- For ledger_entries: extract sales, expenses, udhaar given (credit to customer), "
-            "and udhaar received (repayment). Copy exact integer rupee amounts from the "
-            "transcript ONLY. If an amount is missing or unclear, set amount_inr to null — "
-            "NEVER guess or invent an amount.\n"
+            "- For ledger_entries: extract sales, expenses, udhaar given (credit to customer, "
+            "e.g. 'Ramesh ki 2000 udhaar ichanu' -> udhaar_given), and udhaar received "
+            "(customer repayment, e.g. 'Ramesh 500 ichadu' / 'Ramesh paid 500' -> "
+            "udhaar_received). Copy exact integer rupee amounts from the transcript ONLY. "
+            "If an amount is missing or unclear, set amount_inr to null — NEVER guess or "
+            "invent an amount.\n"
             "- Output ONLY raw JSON. No markdown, no code fences, no explanation."
         )
 

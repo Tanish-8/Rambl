@@ -31,7 +31,10 @@ def _parse_bool_env(name: str, default: bool = True) -> bool:
     raw = os.getenv(name)
     if raw is None or not raw.strip():
         return default
-    return raw.strip().lower() not in {"0", "false", "no", "off"}
+    lowered = raw.strip().lower()
+    if default:
+        return lowered not in {"0", "false", "no", "off"}
+    return lowered in {"1", "true", "yes", "on"}
 
 
 def load_backend_dotenv() -> None:
@@ -60,6 +63,7 @@ class Settings:
     enable_doc_ai: bool = True
     enable_prism: bool = True
     enable_family: bool = True
+    demo_mode: bool = False
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -79,6 +83,7 @@ class Settings:
             enable_doc_ai=_parse_bool_env("RAMBL_ENABLE_DOC_AI", True),
             enable_prism=_parse_bool_env("RAMBL_ENABLE_PRISM", True),
             enable_family=_parse_bool_env("RAMBL_ENABLE_FAMILY", True),
+            demo_mode=_parse_bool_env("RAMBL_DEMO_MODE", False),
         )
 
     @property

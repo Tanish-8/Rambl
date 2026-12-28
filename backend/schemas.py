@@ -736,6 +736,7 @@ class TextTasksRequest(BaseModel):
     profile_id: str = DEFAULT_PROFILE_ID
     actor_member_id: int | None = None
     confirm_assignments: bool = False
+    confirm_khata: bool = False
 
     @field_validator("text")
     @classmethod
@@ -811,6 +812,60 @@ class FamilyCaptureCancelRequest(BaseModel):
     proposal_id: str = Field(..., min_length=1, max_length=120)
 
 
+class KhataProposedEntry(BaseModel):
+    """Unconfirmed business khata entry waiting for user review before saving."""
+
+    kind: LedgerKind
+    amount_inr: int = Field(..., gt=0, le=MAX_LEDGER_AMOUNT_INR)
+    party_name: str | None = None
+    note: str = ""
+
+
+class KhataCaptureProposalOut(BaseModel):
+    """Pending business khata proposal returned before writing to SQLite."""
+
+    proposal_id: str
+    profile_id: str
+    transcript: str
+    entries: list[KhataProposedEntry] = Field(default_factory=list)
+    saved_tasks_count: int = 0
+
+
+class KhataAmountOverride(BaseModel):
+    """Optional per-entry rupee amount edit when confirming a khata capture proposal."""
+
+    index: int = Field(..., ge=0)
+    amount_inr: int = Field(..., gt=0, le=MAX_LEDGER_AMOUNT_INR)
+
+
+class KhataCaptureConfirmRequest(BaseModel):
+    """Request body for POST /api/khata/capture/confirm."""
+
+    proposal_id: str = Field(..., min_length=1, max_length=120)
+    overrides: list[KhataAmountOverride] = Field(default_factory=list)
+
+
+class KhataCaptureCancelRequest(BaseModel):
+    """Request body for POST /api/khata/capture/cancel."""
+
+    proposal_id: str = Field(..., min_length=1, max_length=120)
+
+
+class KhataUndoRequest(BaseModel):
+    """Request body for POST /api/khata/undo to delete just-saved khata entries."""
+
+    profile_id: str = Field(..., min_length=1, max_length=40)
+    entry_ids: list[int] = Field(..., min_length=1, max_length=50)
+
+
+class KhataUndoResponse(BaseModel):
+    """Response for POST /api/khata/undo."""
+
+    profile_id: str
+    deleted_ids: list[int] = Field(default_factory=list)
+    deleted_count: int = 0
+
+
 class TaskMemberActionRequest(BaseModel):
     """Request body for POST /api/tasks/{id}/cant-do and POST /api/tasks/{id}/claim."""
 
@@ -828,6 +883,7 @@ class VoiceTasksResponse(BaseModel):
     grocery_items: list[GroceryItemOut] = Field(default_factory=list)
     unmatched_assignees: list[str] = Field(default_factory=list)
     pending_proposal: FamilyCaptureProposalOut | None = None
+    pending_khata_proposal: KhataCaptureProposalOut | None = None
     confirmation_text: str
     confirmation_audio_base64: str | None = None
     audio_mime_type: str = "audio/wav"
@@ -1225,3 +1281,12 @@ class HealthResponse(BaseModel):
 
     status: Literal["ok"]
     tts_model_kind: Literal["beta", "flash"]
+    demo_mode: bool = False
+
+
+class DemoResetResponse(BaseModel):
+    """Response for POST /api/admin/demo-reset (dev flag RAMBL_DEMO_MODE=true only)."""
+
+    reset: bool = True
+    profiles: list[ProfileOut] = Field(default_factory=list)
+    summary: str

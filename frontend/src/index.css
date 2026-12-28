@@ -2971,6 +2971,112 @@ a:focus-visible {
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
+/* Prompt 11: Khata Confirm Card, Undo Toast, & Dev Demo Reset */
+.khata-mixed-note {
+  margin: 0;
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--accent);
+  font-size: 0.82rem;
+  color: var(--ink-secondary);
+}
+
+.khata-confirm-note {
+  font-weight: 400;
+  color: var(--ink-muted);
+}
+
+.khata-amount-input {
+  width: 140px;
+  font-family: var(--font-mono);
+}
+
+.khata-amount-error {
+  font-size: 0.78rem;
+  color: var(--danger-ink);
+}
+
+.khata-undo-toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--accent-border);
+  box-shadow: var(--shadow-card);
+}
+
+.khata-undo-text {
+  flex: 1;
+  font-size: 0.88rem;
+  font-weight: 550;
+  color: var(--ink);
+}
+
+.khata-undo-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--ink);
+  background: var(--ink);
+  color: #ffffff;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.khata-undo-btn:hover:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.khata-undo-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.demo-reset-card {
+  border-color: var(--border-strong);
+}
+
+.demo-reset-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.demo-reset-confirm {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.demo-reset-confirm-text {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--danger-ink);
+  line-height: 1.45;
+}
+
+.demo-reset-confirm-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .invite-hint-note {
   margin: 0;
   font-size: 0.78rem;
@@ -3136,7 +3242,8 @@ a:focus-visible {
   .doc-upload-button,
   .member-filter-chip,
   .join-member-card,
-  .task-action-pill {
+  .task-action-pill,
+  .khata-undo-btn {
     transition: none;
   }
 

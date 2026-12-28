@@ -1,6 +1,7 @@
 import type {
   BriefingResponse,
   DeleteResponse,
+  DemoResetResponse,
   DigestResponse,
   DocumentConfirmResponse,
   DocumentProposalResponse,
@@ -14,6 +15,8 @@ import type {
   FamilyRole,
   GroceryItem,
   GroceryListResponse,
+  HealthResponse,
+  KhataUndoResponse,
   LanguageMix,
   LedgerEntry,
   LedgerKind,
@@ -65,6 +68,20 @@ async function parseResponse<T>(response: Response): Promise<T> {
   }
 
   throw new ApiRequestError(message, response.status)
+}
+
+export async function fetchHealth(): Promise<HealthResponse> {
+  const response = await fetch(`${API_BASE}/api/health`, {
+    method: 'GET',
+  })
+  return parseResponse<HealthResponse>(response)
+}
+
+export async function resetDemoData(): Promise<DemoResetResponse> {
+  const response = await fetch(`${API_BASE}/api/admin/demo-reset`, {
+    method: 'POST',
+  })
+  return parseResponse<DemoResetResponse>(response)
 }
 
 export async function fetchProfiles(): Promise<Profile[]> {
@@ -168,6 +185,7 @@ export async function uploadVoiceTasks(
   profileId: string,
   actorMemberId?: number | null,
   confirmAssignments = false,
+  confirmKhata = false,
 ): Promise<VoiceTasksResponse> {
   const formData = new FormData()
   const typedFile = new File([blob], filename, { type: mimeType })
@@ -178,6 +196,9 @@ export async function uploadVoiceTasks(
   }
   if (confirmAssignments) {
     formData.append('confirm_assignments', 'true')
+  }
+  if (confirmKhata) {
+    formData.append('confirm_khata', 'true')
   }
 
   const response = await fetch(`${API_BASE}/api/voice-tasks`, {
@@ -192,6 +213,7 @@ export async function submitTextTasks(
   profileId: string,
   actorMemberId?: number | null,
   confirmAssignments = false,
+  confirmKhata = false,
 ): Promise<VoiceTasksResponse> {
   const body: Record<string, unknown> = { text, profile_id: profileId }
   if (actorMemberId != null) {
@@ -200,12 +222,48 @@ export async function submitTextTasks(
   if (confirmAssignments) {
     body.confirm_assignments = true
   }
+  if (confirmKhata) {
+    body.confirm_khata = true
+  }
   const response = await fetch(`${API_BASE}/api/text-tasks`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
   return parseResponse<VoiceTasksResponse>(response)
+}
+
+export async function confirmKhataCapture(
+  proposalId: string,
+  overrides: Array<{ index: number; amount_inr: number }> = [],
+): Promise<VoiceTasksResponse> {
+  const response = await fetch(`${API_BASE}/api/khata/capture/confirm`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ proposal_id: proposalId, overrides }),
+  })
+  return parseResponse<VoiceTasksResponse>(response)
+}
+
+export async function cancelKhataCapture(proposalId: string): Promise<DeleteResponse> {
+  const response = await fetch(`${API_BASE}/api/khata/capture/cancel`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ proposal_id: proposalId }),
+  })
+  return parseResponse<DeleteResponse>(response)
+}
+
+export async function undoKhataEntries(
+  profileId: string,
+  entryIds: number[],
+): Promise<KhataUndoResponse> {
+  const response = await fetch(`${API_BASE}/api/khata/undo`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ profile_id: profileId, entry_ids: entryIds }),
+  })
+  return parseResponse<KhataUndoResponse>(response)
 }
 
 export async function confirmFamilyCapture(

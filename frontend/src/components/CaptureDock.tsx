@@ -24,6 +24,7 @@ import type {
   DocumentProposalResponse,
   FamilyCaptureProposal,
   FamilyMember,
+  KhataCaptureProposal,
   LedgerKind,
   ProfileKind,
   WhenBucket,
@@ -36,6 +37,219 @@ const WHEN_LABELS: Record<WhenBucket, string> = {
   today: 'Today',
   tomorrow: 'Tomorrow',
   later: 'Later',
+}
+
+const MAX_KHATA_AMOUNT = 100_000_000
+
+function formatKhataPlainLabel(
+  kind: LedgerKind,
+  amountInr: number,
+  partyName: string | null,
+): string {
+  const formattedAmt = `₹${amountInr.toLocaleString('en-IN')}`
+  if (kind === 'sale') {
+    return partyName ? `Sale: ${partyName} ${formattedAmt}` : `Sale ${formattedAmt}`
+  }
+  if (kind === 'expense') {
+    return partyName ? `Expense: ${partyName} ${formattedAmt}` : `Expense ${formattedAmt}`
+  }
+  if (kind === 'udhaar_given') {
+    return partyName
+      ? `Udhaar given: ${partyName} ${formattedAmt}`
+      : `Udhaar given ${formattedAmt}`
+  }
+  return partyName
+    ? `Udhaar received: ${partyName} ${formattedAmt}`
+    : `Udhaar received ${formattedAmt}`
+}
+
+interface KhataConfirmCardProps {
+  proposal: KhataCaptureProposal
+  isConfirming: boolean
+  onConfirm: (
+    proposalId: string,
+    overrides: Array<{ index: number; amount_inr: number }>,
+  ) => Promise<void>
+  onCancel: (proposalId: string) => Promise<void>
+}
+
+function KhataConfirmCard({
+  proposal,
+  isConfirming,
+  onConfirm,
+  onCancel,
+}: KhataConfirmCardProps) {
+  const [amountInputByIndex, setAmountInputByIndex] = useState<Record<number, string>>(() => {
+    const init: Record<number, string> = {}
+    proposal.entries.forEach((entry, idx) => {
+      init[idx] = String(entry.amount_inr)
+    })
+    return init
+  })
+  const [editingIndices, setEditingIndices] = useState<Set<number>>(() => new Set())
+
+  function parseValidAmount(raw: string | undefined): number | null {
+    if (!raw || !raw.trim()) return null
+    const parsed = Number.parseInt(raw.trim(), 10)
+    if (!Number.isFinite(parsed) || parsed <= 0 || parsed > MAX_KHATA_AMOUNT) {
+      return null
+    }
+    return parsed
+  }
+
+  function toggleEdit(idx: number) {
+    setEditingIndices((prev) => {
+      const next = new Set(prev)
+      if (next.has(idx)) {
+        next.delete(idx)
+      } else {
+        next.add(idx)
+      }
+      return next
+    })
+  }
+
+  const allValid = proposal.entries.every(
+    (_entry, idx) => parseValidAmount(amountInputByIndex[idx]) !== null,
+  )
+
+  async function handleConfirmClick() {
+    if (!allValid || isConfirming) return
+    const overrides: Array<{ index: number; amount_inr: number }> = []
+    proposal.entries.forEach((entry, idx) => {
+      const nextAmt = parseValidAmount(amountInputByIndex[idx])
+      if (nextAmt !== null && nextAmt !== entry.amount_inr) {
+        overrides.push({ index: idx, amount_inr: nextAmt })
+      }
+    })
+    await onConfirm(proposal.proposal_id, overrides)
+  }
+
+  return (
+    <motion.div
+      className="family-confirm-card"
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.18 }}
+      role="region"
+      aria-label="Confirm khata ledger entries"
+    >
+      <div className="doc-proposal-header">
+        <div className="doc-proposal-title-row">
+          <ReceiptText size={15} strokeWidth={2} className="briefing-icon" />
+          <h3 className="doc-proposal-heading">Confirm khata before saving</h3>
+        </div>
+        <button
+          type="button"
+          className="banner-dismiss"
+          onClick={() => void onCancel(proposal.proposal_id)}
+          disabled={isConfirming}
+          aria-label="Cancel khata proposal"
+        >
+          <X size={15} strokeWidth={2} />
+        </button>
+      </div>
+
+      <p className="proposal-transcript">Heard: &ldquo;{proposal.transcript}&rdquo;</p>
+
+      {proposal.saved_tasks_count > 0 && (
+        <p className="khata-mixed-note" role="status">
+          {proposal.saved_tasks_count}{' '}
+          {proposal.saved_tasks_count === 1 ? 'task already saved' : 'tasks already saved'} to your
+          board. Review the khata {proposal.entries.length === 1 ? 'entry' : 'entries'} below before
+          saving to your ledger.
+        </p>
+      )}
+
+      <div className="family-confirm-list">
+        {proposal.entries.map((entry, idx) => {
+          const rawInput = amountInputByIndex[idx] ?? String(entry.amount_inr)
+          const parsedAmt = parseValidAmount(rawInput)
+          const displayAmt = parsedAmt ?? entry.amount_inr
+          const isEditing = editingIndices.has(idx)
+          const isInvalid = parsedAmt === null
+
+          return (
+            <div key={`${entry.kind}-${idx}`} className="family-confirm-row">
+              <div className="family-confirm-line">
+                <span className="family-confirm-main">
+                  <strong>{formatKhataPlainLabel(entry.kind, displayAmt, entry.party_name)}</strong>
+                  {entry.note ? <span className="khata-confirm-note"> · {entry.note}</span> : null}
+                </span>
+                <button
+                  type="button"
+                  className="translate-toggle-btn"
+                  onClick={() => toggleEdit(idx)}
+                  disabled={isConfirming}
+                >
+                  <Edit3 size={12} strokeWidth={2} />
+                  <span>{isEditing ? 'Done editing' : 'Edit amount'}</span>
+                </button>
+              </div>
+
+              {isEditing && (
+                <div className="family-confirm-picker">
+                  <label className="form-label-inline" htmlFor={`khata-amount-${idx}`}>
+                    Amount (₹):
+                  </label>
+                  <input
+                    id={`khata-amount-${idx}`}
+                    type="number"
+                    inputMode="numeric"
+                    min={1}
+                    max={MAX_KHATA_AMOUNT}
+                    step={1}
+                    className="form-control compact khata-amount-input"
+                    value={rawInput}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setAmountInputByIndex((prev) => ({
+                        ...prev,
+                        [idx]: val,
+                      }))
+                    }}
+                    disabled={isConfirming}
+                  />
+                  {isInvalid && (
+                    <span className="khata-amount-error">Enter a whole rupee amount above 0.</span>
+                  )}
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+
+      <div className="doc-proposal-actions">
+        <button
+          type="button"
+          className="briefing-button compact-btn"
+          onClick={() => void handleConfirmClick()}
+          disabled={isConfirming || !allValid}
+        >
+          {isConfirming ? (
+            <>
+              <Loader2 className="icon-spin" size={13} strokeWidth={2} />
+              <span>Saving...</span>
+            </>
+          ) : (
+            <>
+              <Check size={13} strokeWidth={2.4} />
+              <span>Confirm &amp; save</span>
+            </>
+          )}
+        </button>
+        <button
+          type="button"
+          className="subtle-action-button"
+          onClick={() => void onCancel(proposal.proposal_id)}
+          disabled={isConfirming}
+        >
+          Cancel
+        </button>
+      </div>
+    </motion.div>
+  )
 }
 
 interface FamilyConfirmCardProps {
@@ -254,6 +468,8 @@ interface CaptureDockProps {
   familyMembers?: FamilyMember[]
   pendingFamilyProposal?: FamilyCaptureProposal | null
   isConfirmingFamilyProposal?: boolean
+  pendingKhataProposal?: KhataCaptureProposal | null
+  isConfirmingKhataProposal?: boolean
   isRecording: boolean
   isProcessing: boolean
   elapsedMs: number
@@ -271,6 +487,11 @@ interface CaptureDockProps {
     overrides: Array<{ index: number; assignee_member_id: number | null }>,
   ) => Promise<void>
   onCancelFamilyProposal?: (proposalId: string) => Promise<void>
+  onConfirmKhataProposal?: (
+    proposalId: string,
+    overrides: Array<{ index: number; amount_inr: number }>,
+  ) => Promise<void>
+  onCancelKhataProposal?: (proposalId: string) => Promise<void>
 }
 
 function formatTimer(ms: number): string {
@@ -287,6 +508,8 @@ export function CaptureDock({
   familyMembers = [],
   pendingFamilyProposal = null,
   isConfirmingFamilyProposal = false,
+  pendingKhataProposal = null,
+  isConfirmingKhataProposal = false,
   isRecording,
   isProcessing,
   elapsedMs,
@@ -301,6 +524,8 @@ export function CaptureDock({
   onDocumentSaved,
   onConfirmFamilyProposal,
   onCancelFamilyProposal,
+  onConfirmKhataProposal,
+  onCancelKhataProposal,
 }: CaptureDockProps) {
   const [noteText, setNoteText] = useState('')
   const [isScanningDoc, setIsScanningDoc] = useState(false)
@@ -715,6 +940,16 @@ export function CaptureDock({
           isConfirming={isConfirmingFamilyProposal}
           onConfirm={onConfirmFamilyProposal}
           onCancel={onCancelFamilyProposal}
+        />
+      )}
+
+      {pendingKhataProposal && onConfirmKhataProposal && onCancelKhataProposal && (
+        <KhataConfirmCard
+          key={pendingKhataProposal.proposal_id}
+          proposal={pendingKhataProposal}
+          isConfirming={isConfirmingKhataProposal}
+          onConfirm={onConfirmKhataProposal}
+          onCancel={onCancelKhataProposal}
         />
       )}
 

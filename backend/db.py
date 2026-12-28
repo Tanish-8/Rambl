@@ -1467,6 +1467,29 @@ def delete_ledger_entry(db_path: Path, entry_id: int) -> bool:
         return cursor.rowcount > 0
 
 
+def delete_ledger_entries_for_profile(
+    db_path: Path,
+    profile_id: str,
+    entry_ids: Sequence[int],
+) -> list[int]:
+    """Delete specific khata ledger entries strictly scoped to profile_id (for undo)."""
+    deleted_ids: list[int] = []
+    seen: set[int] = set()
+    with _connect(db_path) as conn:
+        for raw_id in entry_ids:
+            entry_id = int(raw_id)
+            if entry_id <= 0 or entry_id in seen:
+                continue
+            seen.add(entry_id)
+            cursor = conn.execute(
+                "DELETE FROM ledger_entries WHERE id = ? AND profile_id = ?",
+                (entry_id, profile_id),
+            )
+            if cursor.rowcount > 0:
+                deleted_ids.append(entry_id)
+    return deleted_ids
+
+
 def compute_ledger_summary(
     entries: Sequence[LedgerEntryOut],
     reference_now: datetime | None = None,
@@ -2399,3 +2422,360 @@ def mark_member_notification_read(
             (now_iso, notification_id, profile_id, member_id),
         )
         return cursor.rowcount > 0
+
+
+# ---- Dev-only Demo Reset & Clean Seed ----
+
+
+def reset_and_seed_demo_data(
+    db_path: Path,
+    reference_now: datetime | None = None,
+) -> list[ProfileOut]:
+    """Wipe spaces/tasks/khata/family/caches and seed clean demo spaces.
+
+    Must ONLY be called behind RAMBL_DEMO_MODE=true.
+    """
+    now = now_ist(reference_now)
+    now_utc_iso = now.astimezone(UTC).isoformat()
+    today_iso = now.isoformat(timespec="seconds")
+    yesterday_iso = (now - timedelta(days=1)).isoformat(timespec="seconds")
+    today_18_iso = now.replace(hour=18, minute=0, second=0, microsecond=0).isoformat(
+        timespec="seconds"
+    )
+    tomorrow_09_iso = (
+        (now + timedelta(days=1))
+        .replace(hour=9, minute=0, second=0, microsecond=0)
+        .isoformat(timespec="seconds")
+    )
+    today_08_iso = now.replace(hour=8, minute=0, second=0, microsecond=0).isoformat(
+        timespec="seconds"
+    )
+
+    student_pack = get_template_pack("student", "")
+    jewellery_pack = get_template_pack("business", "jewellery")
+    kirana_pack = get_template_pack("business", "kirana")
+    family_pack = get_template_pack("family", "")
+
+    def _pack_lists(pack: Any) -> tuple[str, str, str]:
+        if pack is None:
+            return "[]", "[]", "[]"
+        return (
+            json.dumps(list(pack.briefing_topics), ensure_ascii=False),
+            json.dumps(list(pack.vocabulary), ensure_ascii=False),
+            json.dumps(list(pack.watch_items), ensure_ascii=False),
+        )
+
+    s_topics, s_vocab, s_watch = _pack_lists(student_pack)
+    j_topics, j_vocab, j_watch = _pack_lists(jewellery_pack)
+    k_topics, k_vocab, k_watch = _pack_lists(kirana_pack)
+    f_topics, f_vocab, f_watch = _pack_lists(family_pack)
+
+    with _connect(db_path) as conn:
+        # Wipe all tables in foreign-key-safe order
+        conn.execute("DELETE FROM member_notifications")
+        conn.execute("DELETE FROM family_invites")
+        conn.execute("DELETE FROM grocery_items")
+        conn.execute("DELETE FROM tasks")
+        conn.execute("DELETE FROM ledger_entries")
+        conn.execute("DELETE FROM family_members")
+        conn.execute("DELETE FROM briefing_cache")
+        conn.execute("DELETE FROM translation_cache")
+        conn.execute("DELETE FROM profiles")
+
+        # 1. Student space (Tanish, te-en, 2 tasks)
+        conn.execute(
+            """
+            INSERT INTO profiles (
+                id, name, language_code, briefing_kind, kind, owner_name,
+                business_name, business_type, language_mix, script,
+                tts_language_code, tts_speaker, briefing_topics, vocabulary,
+                watch_items, briefing_time
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "student",
+                "B.Tech Student",
+                "te-IN",
+                "ai-news",
+                "student",
+                "Tanish",
+                "",
+                "",
+                "te-en",
+                "native",
+                "te-IN",
+                None,
+                s_topics,
+                s_vocab,
+                s_watch,
+                "08:00",
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO tasks (
+                title, when_bucket, due_hint, priority, done, created_at,
+                profile_id, reminder_at, recurrence
+            )
+            VALUES (?, ?, ?, ?, 0, ?, ?, ?, 'none')
+            """,
+            (
+                "Commit Wardrobe sprint updates",
+                "today",
+                "evening 6",
+                "high",
+                now_utc_iso,
+                "student",
+                today_18_iso,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO tasks (
+                title, when_bucket, due_hint, priority, done, created_at,
+                profile_id, reminder_at, recurrence
+            )
+            VALUES (?, ?, ?, ?, 0, ?, ?, ?, 'none')
+            """,
+            (
+                "Mail referee for hackathon recommendation",
+                "tomorrow",
+                "morning 9",
+                "normal",
+                now_utc_iso,
+                "student",
+                tomorrow_09_iso,
+            ),
+        )
+
+        # 2. Business Jewellery space (sales + 2 udhaar parties)
+        conn.execute(
+            """
+            INSERT INTO profiles (
+                id, name, language_code, briefing_kind, kind, owner_name,
+                business_name, business_type, language_mix, script,
+                tts_language_code, tts_speaker, briefing_topics, vocabulary,
+                watch_items, briefing_time
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "jewellery",
+                "Jewellery Business",
+                "te-IN",
+                "bullion",
+                "business",
+                "Nanna",
+                "Sri Lakshmi Jewellers",
+                "jewellery",
+                "te-en",
+                "native",
+                "te-IN",
+                None,
+                j_topics,
+                j_vocab,
+                j_watch,
+                "09:00",
+            ),
+        )
+        jewellery_ledger = [
+            ("sale", 18500, None, "Counter 22K bangle sales", today_iso),
+            ("sale", 24000, None, "Yesterday chain and earrings sales", yesterday_iso),
+            ("udhaar_given", 4500, "Ramesh", "22K ring balance", today_iso),
+            ("udhaar_given", 3200, "Suresh", "Silver anklets credit", today_iso),
+        ]
+        for kind, amt, party, note, ts in jewellery_ledger:
+            conn.execute(
+                """
+                INSERT INTO ledger_entries (
+                    profile_id, kind, amount_inr, party_name, note, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                ("jewellery", kind, amt, party, note, ts),
+            )
+        conn.execute(
+            """
+            INSERT INTO tasks (
+                title, when_bucket, due_hint, priority, done, created_at,
+                profile_id, reminder_at, recurrence
+            )
+            VALUES (?, ?, ?, ?, 0, ?, ?, NULL, 'none')
+            """,
+            (
+                "Check 916 hallmark delivery with karigar",
+                "today",
+                "afternoon",
+                "normal",
+                now_utc_iso,
+                "jewellery",
+            ),
+        )
+
+        # 3. Business Kirana space (topics + watch items)
+        conn.execute(
+            """
+            INSERT INTO profiles (
+                id, name, language_code, briefing_kind, kind, owner_name,
+                business_name, business_type, language_mix, script,
+                tts_language_code, tts_speaker, briefing_topics, vocabulary,
+                watch_items, briefing_time
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "kirana",
+                "Sri Sai Kirana",
+                "te-IN",
+                "topics",
+                "business",
+                "Prakash",
+                "Sri Sai Kirana",
+                "kirana",
+                "te-en",
+                "native",
+                "te-IN",
+                None,
+                k_topics,
+                k_vocab,
+                k_watch,
+                "08:30",
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO tasks (
+                title, when_bucket, due_hint, priority, done, created_at,
+                profile_id, reminder_at, recurrence
+            )
+            VALUES (?, ?, ?, ?, 0, ?, ?, NULL, 'none')
+            """,
+            (
+                "Reorder rice bags and cooking oil from distributor",
+                "tomorrow",
+                "morning",
+                "normal",
+                now_utc_iso,
+                "kirana",
+            ),
+        )
+
+        # 4. Family space (Dad/Mom/Son, grocery items, medicine recurring)
+        conn.execute(
+            """
+            INSERT INTO profiles (
+                id, name, language_code, briefing_kind, kind, owner_name,
+                business_name, business_type, language_mix, script,
+                tts_language_code, tts_speaker, briefing_topics, vocabulary,
+                watch_items, briefing_time
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "family",
+                "Home Family",
+                "te-IN",
+                "tasks-only",
+                "family",
+                "Tanish",
+                "",
+                "",
+                "te-en",
+                "native",
+                "te-IN",
+                None,
+                f_topics,
+                f_vocab,
+                f_watch,
+                "08:00",
+            ),
+        )
+        dad_id = int(
+            conn.execute(
+                """
+                INSERT INTO family_members (profile_id, name, role, language_mix, created_at)
+                VALUES (?, ?, ?, NULL, ?)
+                """,
+                ("family", "Dad", "dad", now_utc_iso),
+            ).lastrowid
+            or 0
+        )
+        mom_id = int(
+            conn.execute(
+                """
+                INSERT INTO family_members (profile_id, name, role, language_mix, created_at)
+                VALUES (?, ?, ?, NULL, ?)
+                """,
+                ("family", "Mom", "mom", now_utc_iso),
+            ).lastrowid
+            or 0
+        )
+        son_id = int(
+            conn.execute(
+                """
+                INSERT INTO family_members (profile_id, name, role, language_mix, created_at)
+                VALUES (?, ?, ?, NULL, ?)
+                """,
+                ("family", "Tanish", "son", now_utc_iso),
+            ).lastrowid
+            or 0
+        )
+
+        demo_groceries = [
+            ("Milk", "2L", mom_id),
+            ("Tomatoes", "1 kg", mom_id),
+            ("Eggs", "1 dozen", dad_id),
+        ]
+        for g_name, g_qty, added_by in demo_groceries:
+            conn.execute(
+                """
+                INSERT INTO grocery_items (
+                    profile_id, name, quantity_text, added_by_member_id, done, created_at
+                )
+                VALUES (?, ?, ?, ?, 0, ?)
+                """,
+                ("family", g_name, g_qty, added_by, now_utc_iso),
+            )
+
+        conn.execute(
+            """
+            INSERT INTO tasks (
+                title, when_bucket, due_hint, priority, done, created_at,
+                profile_id, reminder_at, assignee_member_id, assigned_by_member_id, recurrence
+            )
+            VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'daily')
+            """,
+            (
+                "Morning blood pressure medicine",
+                "today",
+                "daily morning 8",
+                "high",
+                now_utc_iso,
+                "family",
+                today_08_iso,
+                mom_id,
+                son_id,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO tasks (
+                title, when_bucket, due_hint, priority, done, created_at,
+                profile_id, reminder_at, assignee_member_id, assigned_by_member_id, recurrence
+            )
+            VALUES (?, ?, ?, ?, 0, ?, ?, NULL, ?, ?, 'monthly')
+            """,
+            (
+                "Pay monthly electricity bill",
+                "tomorrow",
+                "monthly 5th",
+                "normal",
+                now_utc_iso,
+                "family",
+                dad_id,
+                mom_id,
+            ),
+        )
+
+    return list_profiles(db_path)

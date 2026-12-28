@@ -281,6 +281,39 @@ export interface DuesReminderDraftResponse {
   draft_text: string
 }
 
+export interface KhataProposedEntry {
+  kind: LedgerKind
+  amount_inr: number
+  party_name: string | null
+  note: string
+}
+
+export interface KhataCaptureProposal {
+  proposal_id: string
+  profile_id: string
+  transcript: string
+  entries: KhataProposedEntry[]
+  saved_tasks_count: number
+}
+
+export interface KhataUndoResponse {
+  profile_id: string
+  deleted_ids: number[]
+  deleted_count: number
+}
+
+export interface HealthResponse {
+  status: 'ok'
+  tts_model_kind: 'beta' | 'flash'
+  demo_mode: boolean
+}
+
+export interface DemoResetResponse {
+  reset: boolean
+  profiles: Profile[]
+  summary: string
+}
+
 export interface VoiceTasksResponse {
   transcript: string
   language_code: string | null
@@ -289,6 +322,7 @@ export interface VoiceTasksResponse {
   grocery_items?: GroceryItem[]
   unmatched_assignees?: string[]
   pending_proposal?: FamilyCaptureProposal | null
+  pending_khata_proposal?: KhataCaptureProposal | null
   confirmation_text: string
   confirmation_audio_base64: string | null
   audio_mime_type: string

@@ -8,6 +8,7 @@ import {
   Globe,
   Loader2,
   RefreshCw,
+  RotateCcw,
   SlidersHorizontal,
   Square,
   UserCheck,
@@ -20,9 +21,11 @@ import {
   ApiRequestError,
   base64ToAudioUrl,
   cancelFamilyCapture,
+  cancelKhataCapture,
   claimUnassignedTask,
   clearDoneGroceries,
   confirmFamilyCapture,
+  confirmKhataCapture,
   createGroceryItem,
   createLedgerEntry,
   deleteGroceryItem,
@@ -33,6 +36,7 @@ import {
   fetchDigest,
   fetchFamilyMembers,
   fetchGroceryItems,
+  fetchHealth,
   fetchLedger,
   fetchProfiles,
   fetchTasks,
@@ -40,6 +44,7 @@ import {
   submitTextTasks,
   toggleGroceryDone,
   toggleTaskDone,
+  undoKhataEntries,
   updateTaskReminder,
   uploadVoiceTasks,
 } from './api'
@@ -63,6 +68,7 @@ import type {
   FamilyInviteJoinResponse,
   FamilyMember,
   GroceryItem,
+  KhataCaptureProposal,
   LedgerEntry,
   LedgerKind,
   LedgerSummary,
@@ -141,6 +147,34 @@ interface DigestBannerState {
   cached: boolean
 }
 
+interface KhataUndoToastState {
+  profileId: string
+  entryIds: number[]
+  message: string
+}
+
+function formatSavedKhataSummary(entries: LedgerEntry[]): string {
+  if (entries.length === 1) {
+    const e = entries[0]
+    const amt = `₹${e.amount_inr.toLocaleString('en-IN')}`
+    if (e.kind === 'sale') {
+      return `Saved Sale ${amt}`
+    }
+    if (e.kind === 'expense') {
+      return `Saved Expense ${amt}`
+    }
+    if (e.kind === 'udhaar_given') {
+      return e.party_name
+        ? `Saved Udhaar given: ${e.party_name} ${amt}`
+        : `Saved Udhaar given ${amt}`
+    }
+    return e.party_name
+      ? `Saved Udhaar received: ${e.party_name} ${amt}`
+      : `Saved Udhaar received ${amt}`
+  }
+  return `Saved ${entries.length} khata entries`
+}
+
 function readStoredActiveProfileId(): string | null {
   try {
     const saved = window.localStorage.getItem(ACTIVE_PROFILE_STORAGE)
@@ -174,6 +208,8 @@ export default function App() {
   const [profiles, setProfiles] = useState<Profile[]>([])
   const [activeProfileId, setActiveProfileId] = useState<string | null>(null)
   const [showAdmin, setShowAdmin] = useState(false)
+  const [demoMode, setDemoMode] = useState(false)
+  const [spaceReloadToken, setSpaceReloadToken] = useState(0)
 
   const [tasks, setTasks] = useState<Task[]>([])
   const [isLoadingTasks, setIsLoadingTasks] = useState(false)
@@ -194,6 +230,12 @@ export default function App() {
   const [pendingFamilyProposal, setPendingFamilyProposal] =
     useState<FamilyCaptureProposal | null>(null)
   const [isConfirmingFamilyProposal, setIsConfirmingFamilyProposal] = useState(false)
+  const [pendingKhataProposal, setPendingKhataProposal] =
+    useState<KhataCaptureProposal | null>(null)
+  const [isConfirmingKhataProposal, setIsConfirmingKhataProposal] = useState(false)
+  const [khataUndoToast, setKhataUndoToast] = useState<KhataUndoToastState | null>(null)
+  const [isUndoingKhata, setIsUndoingKhata] = useState(false)
+  const khataUndoTimerRef = useRef<number | null>(null)
   const [highlightedTaskId, setHighlightedTaskId] = useState<number | null>(null)
   const highlightTimerRef = useRef<number | null>(null)
 
@@ -225,6 +267,7 @@ export default function App() {
       : null
 
   const isFamilySpace = activeProfile?.kind === 'family'
+  const isBusinessSpace = activeProfile?.kind === 'business'
   const currentMember =
     isFamilySpace && currentMemberId !== null
       ? (familyMembers.find((m) => m.id === currentMemberId) ?? null)
@@ -393,9 +436,13 @@ export default function App() {
 
     async function boot() {
       try {
-        const loaded = await fetchProfiles()
+        const [loaded, health] = await Promise.all([
+          fetchProfiles(),
+          fetchHealth().catch(() => null),
+        ])
         if (cancelled) return
         setProfiles(loaded)
+        setDemoMode(Boolean(health?.demo_mode))
 
         const storedId = readStoredActiveProfileId()
         if (storedId && loaded.some((p) => p.id === storedId)) {
@@ -477,7 +524,26 @@ export default function App() {
       cancelled = true
       stopAudio()
     }
-  }, [activeProfileId, activeProfileKind, refreshLedger, refreshFamilyData, stopAudio])
+  }, [activeProfileId, activeProfileKind, spaceReloadToken, refreshLedger, refreshFamilyData, stopAudio])
+
+  const clearKhataUndoToast = useCallback(() => {
+    if (khataUndoTimerRef.current !== null) {
+      window.clearTimeout(khataUndoTimerRef.current)
+      khataUndoTimerRef.current = null
+    }
+    setKhataUndoToast(null)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (khataUndoTimerRef.current !== null) {
+        window.clearTimeout(khataUndoTimerRef.current)
+      }
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current)
+      }
+    }
+  }, [])
 
   const lockToProfile = useCallback(
     (nextProfileId: string, nextMemberId: number | null = null) => {
@@ -494,6 +560,8 @@ export default function App() {
       setGroceryItems([])
       setSelectedMemberFilterId(null)
       setPendingFamilyProposal(null)
+      setPendingKhataProposal(null)
+      clearKhataUndoToast()
       setHighlightedTaskId(null)
       setIsLoadingTasks(true)
       writeStoredActiveProfileId(nextProfileId)
@@ -502,7 +570,7 @@ export default function App() {
       setActiveProfileId(nextProfileId)
       setShowAdmin(false)
     },
-    [stopAudio],
+    [stopAudio, clearKhataUndoToast],
   )
 
   const handleJoinedFamily = useCallback(
@@ -596,10 +664,45 @@ export default function App() {
       setBriefingData(null)
       setBriefingError(null)
       setLastCapture(null)
+      setPendingFamilyProposal(null)
+      setPendingKhataProposal(null)
+      clearKhataUndoToast()
       setErrorMessage(null)
       setShowAdmin(false)
     },
-    [stopAudio],
+    [stopAudio, clearKhataUndoToast],
+  )
+
+  const handleDemoResetComplete = useCallback(
+    (seededProfiles: Profile[]) => {
+      stopAudio()
+      setProfiles(seededProfiles)
+      setPendingFamilyProposal(null)
+      setPendingKhataProposal(null)
+      clearKhataUndoToast()
+      setDigestBanner(null)
+      setBriefingData(null)
+      setBriefingError(null)
+      setLastCapture(null)
+      setSelectedMemberFilterId(null)
+      setHighlightedTaskId(null)
+      writeStoredFamilyMemberId(null)
+      setCurrentMemberId(null)
+
+      if (activeProfileId && seededProfiles.some((p) => p.id === activeProfileId)) {
+        setIsLoadingTasks(true)
+        setSpaceReloadToken((n) => n + 1)
+      } else {
+        writeStoredActiveProfileId(null)
+        setActiveProfileId(null)
+        setTasks([])
+        setLedgerEntries([])
+        setLedgerSummary(EMPTY_LEDGER_SUMMARY)
+        setFamilyMembers([])
+        setGroceryItems([])
+      }
+    },
+    [activeProfileId, stopAudio, clearKhataUndoToast],
   )
 
   const handleCaptureResponse = useCallback(
@@ -620,6 +723,14 @@ export default function App() {
           return [...result.tasks, ...filtered]
         })
       }
+
+      // If business khata confirm proposal returned, tasks above already saved; khata waits on card
+      if (result.pending_khata_proposal) {
+        setPendingKhataProposal(result.pending_khata_proposal)
+        return
+      }
+
+      setPendingKhataProposal(null)
 
       if (result.ledger_entries && result.ledger_entries.length > 0) {
         await refreshLedger(activeProfileId)
@@ -657,6 +768,74 @@ export default function App() {
     },
     [activeProfileId, playBase64Audio, refreshLedger],
   )
+
+  const handleConfirmKhataProposal = useCallback(
+    async (
+      proposalId: string,
+      overrides: Array<{ index: number; amount_inr: number }>,
+    ) => {
+      if (!activeProfileId) return
+      setErrorMessage(null)
+      setIsConfirmingKhataProposal(true)
+      try {
+        const saved = await confirmKhataCapture(proposalId, overrides)
+        await handleCaptureResponse(saved, 'text')
+        if (saved.ledger_entries && saved.ledger_entries.length > 0) {
+          clearKhataUndoToast()
+          const entryIds = saved.ledger_entries.map((e) => e.id)
+          setKhataUndoToast({
+            profileId: activeProfileId,
+            entryIds,
+            message: formatSavedKhataSummary(saved.ledger_entries),
+          })
+          khataUndoTimerRef.current = window.setTimeout(() => {
+            khataUndoTimerRef.current = null
+            setKhataUndoToast(null)
+          }, 10_000)
+        }
+      } catch (err) {
+        const msg =
+          err instanceof ApiRequestError
+            ? err.message
+            : 'Could not save those khata entries right now. Please try again.'
+        setErrorMessage(msg)
+      } finally {
+        setIsConfirmingKhataProposal(false)
+      }
+    },
+    [activeProfileId, handleCaptureResponse, clearKhataUndoToast],
+  )
+
+  const handleCancelKhataProposal = useCallback(async (proposalId: string) => {
+    setPendingKhataProposal(null)
+    try {
+      await cancelKhataCapture(proposalId)
+    } catch {
+      // Non-blocking.
+    }
+  }, [])
+
+  const handleUndoKhata = useCallback(async () => {
+    if (!khataUndoToast || isUndoingKhata) return
+    const target = khataUndoToast
+    setErrorMessage(null)
+    setIsUndoingKhata(true)
+    try {
+      await undoKhataEntries(target.profileId, target.entryIds)
+      clearKhataUndoToast()
+      if (activeProfileId === target.profileId) {
+        await refreshLedger(target.profileId)
+      }
+    } catch (err) {
+      const msg =
+        err instanceof ApiRequestError
+          ? err.message
+          : 'Could not undo those khata entries right now.'
+      setErrorMessage(msg)
+    } finally {
+      setIsUndoingKhata(false)
+    }
+  }, [khataUndoToast, isUndoingKhata, activeProfileId, clearKhataUndoToast, refreshLedger])
 
   const handleConfirmFamilyProposal = useCallback(
     async (
@@ -703,6 +882,7 @@ export default function App() {
           activeProfileId,
           isFamilySpace ? activeMemberId : null,
           isFamilySpace,
+          isBusinessSpace,
         )
         await handleCaptureResponse(result, 'voice')
       } catch (err) {
@@ -715,7 +895,7 @@ export default function App() {
         setIsProcessing(false)
       }
     },
-    [activeProfileId, isFamilySpace, activeMemberId, handleCaptureResponse],
+    [activeProfileId, isFamilySpace, isBusinessSpace, activeMemberId, handleCaptureResponse],
   )
 
   const {
@@ -759,6 +939,7 @@ export default function App() {
           activeProfileId,
           isFamilySpace ? activeMemberId : null,
           isFamilySpace,
+          isBusinessSpace,
         )
         await handleCaptureResponse(result, 'text')
       } catch (err) {
@@ -771,7 +952,14 @@ export default function App() {
         setIsProcessing(false)
       }
     },
-    [activeProfileId, isFamilySpace, activeMemberId, clearRecorderError, handleCaptureResponse],
+    [
+      activeProfileId,
+      isFamilySpace,
+      isBusinessSpace,
+      activeMemberId,
+      clearRecorderError,
+      handleCaptureResponse,
+    ],
   )
 
   const handleMarkCantDo = useCallback(
@@ -1312,7 +1500,9 @@ export default function App() {
               profiles={profiles}
               activeProfileId={activeProfileId}
               currentMemberId={currentMember?.id ?? null}
+              demoMode={demoMode}
               onProfilesChanged={(nextList) => setProfiles(nextList)}
+              onDemoResetComplete={handleDemoResetComplete}
               onMakeActive={(id) => lockToProfile(id, null)}
               onActiveProfileDeleted={handleActiveProfileDeleted}
               onFamilyMembersChanged={handleFamilyMembersChanged}
@@ -1351,6 +1541,34 @@ export default function App() {
                     className="banner-dismiss"
                     onClick={() => setJoinWelcomeToast(null)}
                     aria-label="Dismiss welcome message"
+                  >
+                    <X size={15} strokeWidth={2} />
+                  </button>
+                </div>
+              )}
+
+              {khataUndoToast && (
+                <div className="khata-undo-toast" role="status" aria-live="polite">
+                  <Check size={15} strokeWidth={2.2} className="briefing-icon" />
+                  <span className="khata-undo-text">{khataUndoToast.message}</span>
+                  <button
+                    type="button"
+                    className="khata-undo-btn"
+                    onClick={() => void handleUndoKhata()}
+                    disabled={isUndoingKhata}
+                  >
+                    {isUndoingKhata ? (
+                      <Loader2 className="icon-spin" size={13} strokeWidth={2} />
+                    ) : (
+                      <RotateCcw size={13} strokeWidth={2.2} />
+                    )}
+                    <span>{isUndoingKhata ? 'Undoing...' : 'Undo'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="banner-dismiss"
+                    onClick={clearKhataUndoToast}
+                    aria-label="Dismiss khata save notification"
                   >
                     <X size={15} strokeWidth={2} />
                   </button>
@@ -1512,6 +1730,8 @@ export default function App() {
                 familyMembers={isFamilySpace ? familyMembers : []}
                 pendingFamilyProposal={isFamilySpace ? pendingFamilyProposal : null}
                 isConfirmingFamilyProposal={isConfirmingFamilyProposal}
+                pendingKhataProposal={isBusinessSpace ? pendingKhataProposal : null}
+                isConfirmingKhataProposal={isConfirmingKhataProposal}
                 isRecording={isRecording}
                 isProcessing={isProcessing}
                 elapsedMs={elapsedMs}
@@ -1543,6 +1763,8 @@ export default function App() {
                 onDocumentSaved={handleDocumentSaved}
                 onConfirmFamilyProposal={handleConfirmFamilyProposal}
                 onCancelFamilyProposal={handleCancelFamilyProposal}
+                onConfirmKhataProposal={handleConfirmKhataProposal}
+                onCancelKhataProposal={handleCancelKhataProposal}
                 onReplayConfirmation={() => {
                   if (!lastCapture?.audioBase64) return
                   if (activeAudioKind === 'confirmation') {

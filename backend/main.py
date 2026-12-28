@@ -32,6 +32,7 @@ from backend.doc_extract import (
     extract_document_proposal,
 )
 from backend.family_service import FamilyCaptureProposalStore, StoredFamilyCaptureProposal
+from backend.khata_service import KhataCaptureProposalStore, StoredKhataCaptureProposal
 from backend.profile_setup import ProposalStore, build_profile_setup_proposal
 from backend.sarvam_service import (
     SarvamConfigError,
@@ -46,6 +47,7 @@ from backend.schemas import (
     BriefingRequest,
     BriefingResponse,
     DeleteResponse,
+    DemoResetResponse,
     DigestRequest,
     DigestResponse,
     DocumentConfirmRequest,
@@ -76,6 +78,12 @@ from backend.schemas import (
     GroceryListResponse,
     GroceryPatchRequest,
     HealthResponse,
+    KhataCaptureCancelRequest,
+    KhataCaptureConfirmRequest,
+    KhataCaptureProposalOut,
+    KhataProposedEntry,
+    KhataUndoRequest,
+    KhataUndoResponse,
     LedgerCreateRequest,
     LedgerEntryOut,
     LedgerListResponse,
@@ -226,6 +234,7 @@ def create_app(
     proposal_store = ProposalStore()
     doc_proposal_store = DocumentProposalStore()
     family_capture_store = FamilyCaptureProposalStore()
+    khata_capture_store = KhataCaptureProposalStore()
     limiter = Limiter(key_func=get_remote_address)
 
     @asynccontextmanager
@@ -251,6 +260,7 @@ def create_app(
     application.state.proposal_store = proposal_store
     application.state.doc_proposal_store = doc_proposal_store
     application.state.family_capture_store = family_capture_store
+    application.state.khata_capture_store = khata_capture_store
 
     application.add_middleware(SecurityHeadersMiddleware)
     application.add_middleware(
@@ -321,7 +331,35 @@ def create_app(
 
     @application.get("/api/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
-        return HealthResponse(status="ok", tts_model_kind=app_settings.tts_model_kind)
+        return HealthResponse(
+            status="ok",
+            tts_model_kind=app_settings.tts_model_kind,
+            demo_mode=app_settings.demo_mode,
+        )
+
+    @application.post("/api/admin/demo-reset", response_model=DemoResetResponse)
+    @limiter.limit(app_settings.rate_limit)
+    async def admin_demo_reset(request: Request) -> DemoResetResponse:
+        del request
+        if not app_settings.demo_mode:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Not found.",
+            )
+        seeded_profiles = await asyncio.to_thread(db.reset_and_seed_demo_data, app_settings.db_path)
+        proposal_store.clear()
+        doc_proposal_store.clear()
+        family_capture_store.clear()
+        khata_capture_store.clear()
+        logger.info("demo_data_reset profiles=%d", len(seeded_profiles))
+        return DemoResetResponse(
+            reset=True,
+            profiles=seeded_profiles,
+            summary=(
+                "Demo data reset: seeded Student, Jewellery Business, "
+                "Sri Sai Kirana, and Home Family."
+            ),
+        )
 
     # ---- Profiles CRUD ----
 
@@ -719,6 +757,7 @@ def create_app(
         language_code: str | None,
         actor_member_id: int | None,
         confirm_assignments: bool = False,
+        confirm_khata: bool = False,
     ) -> VoiceTasksResponse:
         is_family = profile.kind == "family" and app_settings.enable_family
         is_business = profile.kind == "business"
@@ -856,6 +895,71 @@ def create_app(
                 actor_member_id=valid_actor_id,
             )
 
+        # Business khata confirm-before-save: tasks save immediately, ledger waits for confirm.
+        valid_proposed_ledger = [
+            entry
+            for entry in extracted_ledger
+            if entry.amount_inr is not None and entry.amount_inr > 0
+        ]
+        if is_business and confirm_khata and valid_proposed_ledger:
+            proposal_id = uuid.uuid4().hex
+            proposed_entries = [
+                KhataProposedEntry(
+                    kind=entry.kind,
+                    amount_inr=int(entry.amount_inr or 0),
+                    party_name=entry.party_name,
+                    note=entry.note,
+                )
+                for entry in valid_proposed_ledger
+            ]
+            khata_capture_store.put(
+                StoredKhataCaptureProposal(
+                    proposal_id=proposal_id,
+                    profile_id=profile.id,
+                    transcript=transcript,
+                    language_code=language_code,
+                    entries=valid_proposed_ledger,
+                    saved_tasks_count=len(saved_tasks),
+                    detected_intent=decision.intent if decision else None,
+                    intent_label=decision.label if decision else None,
+                    intent_probability=decision.probability if decision else None,
+                    fallback_used=fallback_used,
+                    created_at_mono=time.monotonic(),
+                )
+            )
+            if saved_tasks:
+                t_noun = "task" if len(saved_tasks) == 1 else "tasks"
+                prompt_msg = (
+                    f"{len(saved_tasks)} {t_noun} saved to your board. "
+                    "Review khata entries before saving."
+                )
+            else:
+                prompt_msg = "Review khata amounts and confirm before saving."
+            return VoiceTasksResponse(
+                transcript=transcript,
+                language_code=language_code,
+                tasks=saved_tasks,
+                ledger_entries=[],
+                grocery_items=[],
+                unmatched_assignees=[],
+                pending_proposal=None,
+                pending_khata_proposal=KhataCaptureProposalOut(
+                    proposal_id=proposal_id,
+                    profile_id=profile.id,
+                    transcript=transcript,
+                    entries=proposed_entries,
+                    saved_tasks_count=len(saved_tasks),
+                ),
+                confirmation_text=prompt_msg,
+                confirmation_audio_base64=None,
+                audio_mime_type="audio/wav",
+                fallback_used=fallback_used,
+                tts_warning=None,
+                detected_intent=decision.intent if decision else None,
+                intent_label=decision.label if decision else None,
+                intent_probability=decision.probability if decision else None,
+            )
+
         saved_ledger = (
             await asyncio.to_thread(
                 db.insert_ledger_entries, app_settings.db_path, extracted_ledger, profile.id
@@ -927,6 +1031,7 @@ def create_app(
         profile_id: str = Form(default=DEFAULT_PROFILE_ID),
         actor_member_id: int | None = Form(default=None),
         confirm_assignments: bool = Form(default=False),
+        confirm_khata: bool = Form(default=False),
     ) -> VoiceTasksResponse:
         del request  # required by slowapi decorator
         profile = await _require_profile(profile_id)
@@ -950,6 +1055,7 @@ def create_app(
             language_code=language_code,
             actor_member_id=actor_member_id,
             confirm_assignments=confirm_assignments,
+            confirm_khata=confirm_khata,
         )
 
     @application.post("/api/text-tasks", response_model=VoiceTasksResponse)
@@ -966,6 +1072,7 @@ def create_app(
             language_code=None,
             actor_member_id=payload.actor_member_id,
             confirm_assignments=payload.confirm_assignments,
+            confirm_khata=payload.confirm_khata,
         )
 
     @application.post("/api/family/capture/confirm", response_model=VoiceTasksResponse)
@@ -1086,6 +1193,131 @@ def create_app(
         _require_family_enabled()
         removed = family_capture_store.pop(payload.proposal_id) is not None
         return DeleteResponse(deleted=removed, id=0)
+
+    @application.post("/api/khata/capture/confirm", response_model=VoiceTasksResponse)
+    @limiter.limit(app_settings.rate_limit)
+    async def confirm_khata_capture_route(
+        request: Request,
+        payload: KhataCaptureConfirmRequest,
+    ) -> VoiceTasksResponse:
+        del request
+        stored = khata_capture_store.pop(payload.proposal_id)
+        if stored is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="This khata confirmation expired or was already saved.",
+            )
+
+        profile = await _require_profile(stored.profile_id)
+        if profile.kind != "business":
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Khata confirmation is available only in Business spaces.",
+            )
+
+        override_map: dict[int, int] = {}
+        for ov in payload.overrides:
+            if ov.index >= len(stored.entries):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Invalid khata entry index in amount override.",
+                )
+            override_map[ov.index] = ov.amount_inr
+
+        final_entries = [
+            entry.model_copy(
+                update={
+                    "amount_inr": override_map[idx] if idx in override_map else entry.amount_inr
+                }
+            )
+            for idx, entry in enumerate(stored.entries)
+        ]
+
+        saved_ledger = await asyncio.to_thread(
+            db.insert_ledger_entries,
+            app_settings.db_path,
+            final_entries,
+            profile.id,
+        )
+
+        confirmation_text = build_confirmation_text(
+            [],
+            stored.transcript,
+            stored.language_code or profile.tts_language_code,
+            language_mix=profile.language_mix,
+            script=profile.script,
+            ledger_entries=final_entries,
+        )
+
+        audio_b64: str | None = None
+        tts_warning: str | None = None
+        try:
+            audio_b64 = await app_pipeline.synthesize_speech_with_fallback(
+                confirmation_text,
+                language_code=profile.tts_language_code,
+                speaker_override=profile.tts_speaker,
+            )
+        except (SarvamUpstreamError, SarvamConfigError):
+            logger.warning(
+                "confirmation_tts_skipped tts_model: %s language_code=%s",
+                app_settings.tts_model_kind,
+                profile.tts_language_code,
+            )
+            tts_warning = "Saved, but spoken confirmation is temporarily unavailable."
+
+        return VoiceTasksResponse(
+            transcript=stored.transcript,
+            language_code=stored.language_code,
+            tasks=[],
+            ledger_entries=saved_ledger,
+            grocery_items=[],
+            unmatched_assignees=[],
+            pending_proposal=None,
+            pending_khata_proposal=None,
+            confirmation_text=confirmation_text,
+            confirmation_audio_base64=audio_b64,
+            audio_mime_type="audio/wav",
+            fallback_used=stored.fallback_used,
+            tts_warning=tts_warning,
+            detected_intent=stored.detected_intent,
+            intent_label=stored.intent_label,
+            intent_probability=stored.intent_probability,
+        )
+
+    @application.post("/api/khata/capture/cancel", response_model=DeleteResponse)
+    @limiter.limit(app_settings.rate_limit)
+    async def cancel_khata_capture_route(
+        request: Request,
+        payload: KhataCaptureCancelRequest,
+    ) -> DeleteResponse:
+        del request
+        removed = khata_capture_store.pop(payload.proposal_id) is not None
+        return DeleteResponse(deleted=removed, id=0)
+
+    @application.post("/api/khata/undo", response_model=KhataUndoResponse)
+    @limiter.limit(app_settings.rate_limit)
+    async def undo_khata_entries_route(
+        request: Request,
+        payload: KhataUndoRequest,
+    ) -> KhataUndoResponse:
+        del request
+        profile = await _require_profile(payload.profile_id)
+        if profile.kind != "business":
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Khata undo is available only in Business spaces.",
+            )
+        deleted_ids = await asyncio.to_thread(
+            db.delete_ledger_entries_for_profile,
+            app_settings.db_path,
+            profile.id,
+            payload.entry_ids,
+        )
+        return KhataUndoResponse(
+            profile_id=profile.id,
+            deleted_ids=deleted_ids,
+            deleted_count=len(deleted_ids),
+        )
 
     # ---- Mayura / Sarvam Translate (Display-First Language Bridge) ----
 

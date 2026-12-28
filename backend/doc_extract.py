@@ -147,6 +147,9 @@ class DocumentProposalStore:
         self._evict_expired()
         return self._items.pop(proposal_id, None)
 
+    def clear(self) -> None:
+        self._items.clear()
+
 
 def _clean_short_str(value: object, max_len: int) -> str | None:
     if not isinstance(value, str):
