@@ -43,7 +43,7 @@ export function GroceryPanel({
   }
 
   return (
-    <section className="khata-panel grocery-panel" aria-label={`Shared grocery list for ${spaceName}`}>
+    <section id="grocery-section" className="khata-panel grocery-panel" aria-label={`Shared grocery list for ${spaceName}`}>
       <header className="khata-header">
         <div className="khata-title-group">
           <ShoppingBasket size={16} strokeWidth={2} className="briefing-icon" />

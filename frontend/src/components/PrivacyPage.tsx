@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  ArrowLeft,
   ArrowRight,
   Clock,
   Database,
@@ -18,6 +19,7 @@ interface PrivacyPageProps {
   onNavigate: (page: MarketingPage) => void
   onGetStarted: () => void
   onOpenAdmin: () => void
+  onBackInWorkspace?: () => void
 }
 
 const GUARDRAILS = [
@@ -87,17 +89,18 @@ export default function PrivacyPage({
   onNavigate,
   onGetStarted,
   onOpenAdmin,
+  onBackInWorkspace,
 }: PrivacyPageProps) {
-  return (
-    <MarketingChrome
-      currentPage="privacy"
-      existingCount={existingCount}
-      onNavigate={onNavigate}
-      onGetStarted={onGetStarted}
-      onOpenAdmin={onOpenAdmin}
-    >
+  const sections = (
+    <>
       {/* Hero */}
       <section className="subpage-hero" aria-label="Privacy and safety">
+        {onBackInWorkspace && (
+          <button type="button" className="subtle-action-button" onClick={onBackInWorkspace}>
+            <ArrowLeft size={14} strokeWidth={2} />
+            <span>Back to Settings</span>
+          </button>
+        )}
         <span className="eyebrow-tag">Privacy &amp; Safety</span>
         <h1 className="subpage-title">Honest guardrails. Clear limits.</h1>
         <p className="subpage-lead">
@@ -156,6 +159,22 @@ export default function PrivacyPage({
           })}
         </div>
       </section>
+    </>
+  )
+
+  if (onBackInWorkspace) {
+    return <div className="workspace-page">{sections}</div>
+  }
+
+  return (
+    <MarketingChrome
+      currentPage="privacy"
+      existingCount={existingCount}
+      onNavigate={onNavigate}
+      onGetStarted={onGetStarted}
+      onOpenAdmin={onOpenAdmin}
+    >
+      {sections}
 
       {/* Bottom CTA */}
       <section className="subpage-cta-band" aria-label="Next steps">

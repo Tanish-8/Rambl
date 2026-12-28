@@ -213,7 +213,7 @@ export function TaskBoard({
   }
 
   return (
-    <section className="board-grid" aria-label="Task board">
+    <section id="board-section" className="board-grid" aria-label="Task board">
       {COLUMNS.map((col) => {
         const columnTasks = tasksForColumn(visibleTasks, col.key)
         const openCount = columnTasks.filter((t) => !t.done).length

@@ -8,12 +8,14 @@ import {
   Globe,
   LayoutGrid,
   Loader2,
+  LogOut,
   Mic,
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
   Square,
   Target,
+  User,
   UserCheck,
   Volume2,
   VolumeX,
@@ -56,11 +58,17 @@ import {
 } from './api'
 import { BriefingPanel } from './components/BriefingPanel'
 import { CaptureDock } from './components/CaptureDock'
+import { ExitWorkspaceDialog } from './components/ExitWorkspaceDialog'
 import { FamilyMembersBar } from './components/FamilyMembersBar'
 import { GoalsPanel } from './components/GoalsPanel'
 import { GroceryPanel } from './components/GroceryPanel'
 import { KhataPanel } from './components/KhataPanel'
 import { TaskBoard } from './components/TaskBoard'
+import {
+  type HomeSectionKey,
+  WorkspaceSidebar,
+  type WorkspaceView,
+} from './components/WorkspaceSidebar'
 
 const AdminPanel = lazy(() => import('./components/AdminPanel'))
 const DemoPage = lazy(() => import('./components/DemoPage'))
@@ -70,6 +78,8 @@ const LandingPage = lazy(() => import('./components/LandingPage'))
 const LanguagesPage = lazy(() => import('./components/LanguagesPage'))
 const OnboardingFlow = lazy(() => import('./components/OnboardingFlow'))
 const PrivacyPage = lazy(() => import('./components/PrivacyPage'))
+const SettingsPage = lazy(() => import('./components/SettingsPage'))
+const UpdatesPage = lazy(() => import('./components/UpdatesPage'))
 import { type RecordedClip, useAudioRecorder } from './hooks/useAudioRecorder'
 import { useFamilyNotifications } from './hooks/useFamilyNotifications'
 import { useReminderNotifications } from './hooks/useReminderNotifications'
@@ -196,6 +206,33 @@ function formatSavedKhataSummary(entries: LedgerEntry[]): string {
   return `Saved ${entries.length} khata entries`
 }
 
+function getTimeGreeting(): string {
+  const hour = new Date().getHours()
+  if (hour >= 5 && hour < 12) return 'Good morning'
+  if (hour >= 12 && hour < 17) return 'Good afternoon'
+  return 'Good evening'
+}
+
+function readWorkspaceViewFromHash(): WorkspaceView {
+  if (typeof window === 'undefined') return 'home'
+  const h = window.location.hash.trim().toLowerCase()
+  if (h === '#settings') return 'settings'
+  if (h === '#updates') return 'updates'
+  return 'home'
+}
+
+function writeWorkspaceViewHash(view: WorkspaceView): void {
+  if (typeof window === 'undefined') return
+  if (view === 'settings' || view === 'updates') {
+    const target = `#${view}`
+    if (window.location.hash.toLowerCase() !== target) {
+      window.location.hash = target
+    }
+  } else if (window.location.hash) {
+    window.history.pushState(null, '', `${window.location.pathname}${window.location.search}`)
+  }
+}
+
 function readStoredActiveProfileId(): string | null {
   try {
     const saved = window.localStorage.getItem(ACTIVE_PROFILE_STORAGE)
@@ -229,6 +266,12 @@ export default function App() {
   const [profiles, setProfiles] = useState<Profile[]>([])
   const [activeProfileId, setActiveProfileId] = useState<string | null>(null)
   const [showAdmin, setShowAdmin] = useState(false)
+  const [workspaceView, setWorkspaceView] = useState<WorkspaceView>(() =>
+    readWorkspaceViewFromHash(),
+  )
+  const [activeHomeSection, setActiveHomeSection] = useState<HomeSectionKey>('home')
+  const [settingsFocusSection, setSettingsFocusSection] = useState<'language' | null>(null)
+  const [showExitDialog, setShowExitDialog] = useState(false)
   const [marketingPage, setMarketingPage] = useState<MarketingPage>(() =>
     readMarketingPageFromHash(),
   )
@@ -245,6 +288,7 @@ export default function App() {
   useEffect(() => {
     function syncFromLocation() {
       setMarketingPage(readMarketingPageFromHash())
+      setWorkspaceView(readWorkspaceViewFromHash())
       setShowOnboarding(false)
     }
     window.addEventListener('hashchange', syncFromLocation)
@@ -348,6 +392,7 @@ export default function App() {
   }, [activeProfileId, isFamilySpace])
 
   const {
+    notifications: familyNotifications,
     unreadNotifications,
     speakAlerts,
     toggleSpeakAlerts,
@@ -355,7 +400,7 @@ export default function App() {
   } = useFamilyNotifications(
     activeProfileId,
     activeMemberId,
-    Boolean(isFamilySpace && !showAdmin && !joinToken),
+    Boolean(isFamilySpace && !showAdmin && workspaceView !== 'admin' && !joinToken),
     syncFamilySpace,
   )
 
@@ -628,9 +673,117 @@ export default function App() {
       setCurrentMemberId(nextMemberId)
       setActiveProfileId(nextProfileId)
       setShowAdmin(false)
+      setWorkspaceView('home')
+      setActiveHomeSection('home')
+      setSettingsFocusSection(null)
+      writeWorkspaceViewHash('home')
     },
     [stopAudio, clearKhataUndoToast],
   )
+
+  const handleConfirmExitWorkspace = useCallback(() => {
+    stopAudio()
+    clearKhataUndoToast()
+    writeStoredActiveProfileId(null)
+    writeStoredFamilyMemberId(null)
+    setShowExitDialog(false)
+    setCurrentMemberId(null)
+    setActiveProfileId(null)
+    setTasks([])
+    setGoals([])
+    setLedgerEntries([])
+    setLedgerSummary(EMPTY_LEDGER_SUMMARY)
+    setFamilyMembers([])
+    setGroceryItems([])
+    setSelectedMemberFilterId(null)
+    setDigestBanner(null)
+    setBriefingData(null)
+    setBriefingError(null)
+    setLastCapture(null)
+    setPendingFamilyProposal(null)
+    setPendingKhataProposal(null)
+    setErrorMessage(null)
+    setShowAdmin(false)
+    setWorkspaceView('home')
+    setActiveHomeSection('home')
+    setSettingsFocusSection(null)
+    setShowOnboarding(false)
+    setMarketingPage('home')
+    writeMarketingPageHash('home')
+  }, [stopAudio, clearKhataUndoToast])
+
+  const handleProfileUpdated = useCallback((updated: Profile) => {
+    setProfiles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)))
+    setBriefingData(null)
+    setDigestBanner(null)
+  }, [])
+
+  const openWorkspaceView = useCallback(
+    (nextView: WorkspaceView, focusSection: 'language' | null = null) => {
+      if (nextView === 'admin') {
+        stopAudio()
+      }
+      setShowAdmin(nextView === 'admin')
+      setWorkspaceView(nextView)
+      setSettingsFocusSection(nextView === 'settings' ? focusSection : null)
+      writeWorkspaceViewHash(nextView)
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+    },
+    [stopAudio],
+  )
+
+  const navigateHomeSection = useCallback((section: HomeSectionKey) => {
+    setShowAdmin(false)
+    setWorkspaceView('home')
+    setActiveHomeSection(section)
+    setSettingsFocusSection(null)
+    writeWorkspaceViewHash('home')
+
+    const scrollNow = () => {
+      if (section === 'home') {
+        window.scrollTo({ top: 0, behavior: 'smooth' })
+        return
+      }
+      const targetId =
+        section === 'board'
+          ? 'board-section'
+          : section === 'goals'
+            ? 'goals-section'
+            : isBusinessSpace
+              ? 'khata-section'
+              : 'grocery-section'
+      document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+    window.setTimeout(scrollNow, 50)
+  }, [isBusinessSpace])
+
+  const handleQuickNewRambl = useCallback(() => {
+    setShowAdmin(false)
+    setWorkspaceView('home')
+    setActiveHomeSection('home')
+    writeWorkspaceViewHash('home')
+    window.setTimeout(() => {
+      document.getElementById('capture-dock')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      const input = document.getElementById('rambl-text-input')
+      if (input instanceof HTMLInputElement) {
+        input.focus()
+      }
+    }, 60)
+  }, [])
+
+  const handleQuickAddBill = useCallback(() => {
+    setShowAdmin(false)
+    setWorkspaceView('home')
+    setActiveHomeSection('home')
+    writeWorkspaceViewHash('home')
+    window.setTimeout(() => {
+      document.getElementById('capture-dock')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      const fileInput = document.getElementById('bill-upload-input')
+      if (fileInput instanceof HTMLInputElement) {
+        fileInput.click()
+      }
+    }, 70)
+  }, [])
 
   const handleJoinedFamily = useCallback(
     (result: FamilyInviteJoinResponse) => {
@@ -690,6 +843,8 @@ export default function App() {
       writeStoredFamilyMemberId(member.id)
       setCurrentMemberId(member.id)
       setShowAdmin(false)
+      setWorkspaceView('home')
+      writeWorkspaceViewHash('home')
     },
     [activeProfileId, lockToProfile],
   )
@@ -729,6 +884,8 @@ export default function App() {
       clearKhataUndoToast()
       setErrorMessage(null)
       setShowAdmin(false)
+      setWorkspaceView('home')
+      writeMarketingPageHash('home')
     },
     [stopAudio, clearKhataUndoToast],
   )
@@ -1083,6 +1240,10 @@ export default function App() {
       void handleMarkNotificationRead(notif.id)
       if (!notif.task_id || !activeProfileId) return
       const targetId = notif.task_id
+      setShowAdmin(false)
+      setWorkspaceView('home')
+      setActiveHomeSection('board')
+      writeWorkspaceViewHash('home')
       setSelectedMemberFilterId(null)
       await syncFamilySpace()
       setHighlightedTaskId(targetId)
@@ -1092,13 +1253,36 @@ export default function App() {
       window.setTimeout(() => {
         const el = document.getElementById(`task-card-${targetId}`)
         el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      }, 60)
+      }, 80)
       highlightTimerRef.current = window.setTimeout(() => {
         setHighlightedTaskId(null)
       }, 2800)
     },
     [activeProfileId, handleMarkNotificationRead, syncFamilySpace],
   )
+
+  const handleInspectTask = useCallback((taskId: number) => {
+    setShowAdmin(false)
+    setWorkspaceView('home')
+    setActiveHomeSection('board')
+    writeWorkspaceViewHash('home')
+    setSelectedMemberFilterId(null)
+    setHighlightedTaskId(taskId)
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current)
+    }
+    window.setTimeout(() => {
+      const el = document.getElementById(`task-card-${taskId}`)
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }, 80)
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedTaskId(null)
+    }, 2800)
+  }, [])
+
+  const handleMarkAllNotificationsRead = useCallback(async () => {
+    await Promise.all(unreadNotifications.map((n) => handleMarkNotificationRead(n.id)))
+  }, [unreadNotifications, handleMarkNotificationRead])
 
   const handleToggleDone = useCallback(
     async (task: Task) => {
@@ -1561,134 +1745,34 @@ export default function App() {
   }
 
   const openCount = tasks.filter((t) => !t.done).length
+  const overdueCount = tasks.filter((t) => !t.done && t.overdue).length
+  const updatesBadgeCount = isFamilySpace ? unreadNotifications.length : overdueCount
   const visibleError = errorMessage ?? recorderError
   const languageLabel = activeProfile
     ? `${formatLanguageLabel(activeProfile.language_mix)}${activeProfile.script === 'roman' ? ' · Roman' : ''}`
     : ''
 
-  return (
-    <MotionConfig reducedMotion="user">
-      <div className="page-shell">
-        <header className="top-bar">
-          <div className="identity-strip">
-            <div className="brand-row">
-              <span className="brand-mark" aria-hidden="true">
-                <span />
-                <span />
-                <span />
-                <span />
-              </span>
-              <h1 className="brand-name">Rambl</h1>
-              {activeProfile && (
-                <>
-                  <span className="identity-divider" aria-hidden="true">
-                    /
-                  </span>
-                  <span className="identity-space">
-                    {activeProfile.name} · {KIND_LABELS[activeProfile.kind]}
-                  </span>
-                </>
-              )}
-            </div>
-
-            {activeProfile ? (
-              <div className="identity-meta-row">
-                {currentMember && (
-                  <span className="identity-chip is-member-identity">
-                    <UserCheck size={12} strokeWidth={2} />
-                    <span>
-                      You are {currentMember.name} · {FAMILY_ROLE_LABELS[currentMember.role]}
-                    </span>
-                  </span>
-                )}
-                <span className="identity-chip">
-                  <Globe size={12} strokeWidth={2} />
-                  <span>{languageLabel}</span>
+  // Admin opened before any space is locked on this device (from Landing / Onboarding)
+  if (!activeProfile) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <div className="page-shell">
+          <header className="top-bar">
+            <div className="identity-strip">
+              <div className="brand-row">
+                <span className="brand-mark" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                  <span />
                 </span>
-                {activeProfile.briefing_time && (
-                  <span className="identity-meta-item">
-                    <Clock size={12} strokeWidth={2} />
-                    <span>Briefing {activeProfile.briefing_time} IST</span>
-                  </span>
-                )}
-                {!isLoadingTasks && !showAdmin && (
-                  <span className="identity-meta-item">
-                    {openCount === 0
-                      ? 'All clear'
-                      : `${openCount} ${openCount === 1 ? 'task open' : 'tasks open'}`}
-                  </span>
-                )}
+                <h1 className="brand-name">Rambl</h1>
               </div>
-            ) : (
               <p className="brand-tagline">Just rambl. We&apos;ll sort it.</p>
-            )}
-          </div>
+            </div>
+          </header>
 
-          <div className="header-actions">
-            {activeProfile && notificationPermission === 'default' && !showAdmin && (
-              <button
-                type="button"
-                className="subtle-action-button"
-                onClick={() => void enableReminders()}
-              >
-                <Bell size={14} strokeWidth={2} />
-                <span>Enable reminders</span>
-              </button>
-            )}
-
-            {activeProfile && notificationPermission === 'granted' && !showAdmin && (
-              <span
-                className="reminders-on-label"
-                title="Browser reminders active while tab is open"
-              >
-                <BellRing size={13} strokeWidth={2} />
-                <span>Reminders on</span>
-              </span>
-            )}
-
-            <button
-              type="button"
-              className={`subtle-action-button ${showAdmin ? 'is-active-link' : ''}`}
-              onClick={() => {
-                stopAudio()
-                setShowAdmin((prev) => !prev)
-              }}
-              disabled={isRecording}
-            >
-              <SlidersHorizontal size={14} strokeWidth={2} />
-              <span>Admin</span>
-            </button>
-
-            {activeProfile && !showAdmin && (
-              <button
-                type="button"
-                className={`digest-button ${activeAudioKind === 'digest' ? 'is-speaking' : ''}`}
-                onClick={() => void handleSpeakDigest()}
-                disabled={isDigestLoading || isRecording}
-              >
-                {isDigestLoading ? (
-                  <>
-                    <Loader2 className="icon-spin" size={15} strokeWidth={2} />
-                    <span>Preparing...</span>
-                  </>
-                ) : activeAudioKind === 'digest' ? (
-                  <>
-                    <Square size={13} fill="currentColor" strokeWidth={2} />
-                    <span>Stop digest</span>
-                  </>
-                ) : (
-                  <>
-                    <Volume2 size={15} strokeWidth={2} />
-                    <span>Speak my day</span>
-                  </>
-                )}
-              </button>
-            )}
-          </div>
-        </header>
-
-        <main className="main-content">
-          {showAdmin ? (
+          <main className="main-content">
             <Suspense
               fallback={
                 <div className="admin-card">
@@ -1713,9 +1797,298 @@ export default function App() {
                 onClose={() => setShowAdmin(false)}
               />
             </Suspense>
-          ) : activeProfile ? (
-            <>
-              {visibleError && (
+          </main>
+        </div>
+      </MotionConfig>
+    )
+  }
+
+  const effectiveView: WorkspaceView = showAdmin ? 'admin' : workspaceView
+  const greetingName =
+    currentMember?.name || activeProfile.owner_name.trim() || activeProfile.name
+
+  const triggerVoiceCapture = () => {
+    if (effectiveView !== 'home') {
+      setShowAdmin(false)
+      setWorkspaceView('home')
+      setActiveHomeSection('home')
+      writeWorkspaceViewHash('home')
+      window.setTimeout(() => {
+        document
+          .getElementById('capture-dock')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      }, 80)
+      stopAudio()
+      setErrorMessage(null)
+      void startRecording()
+      return
+    }
+    if (isRecording) {
+      stopRecording()
+    } else {
+      document
+        .getElementById('capture-dock')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      stopAudio()
+      setErrorMessage(null)
+      void startRecording()
+    }
+  }
+
+  return (
+    <MotionConfig reducedMotion="user">
+      <div className="workspace-shell">
+        <WorkspaceSidebar
+          profile={activeProfile}
+          currentMember={currentMember}
+          activeView={effectiveView}
+          activeHomeSection={activeHomeSection}
+          updatesBadgeCount={updatesBadgeCount}
+          isRecording={isRecording}
+          isProcessing={isProcessing}
+          isVoiceSupported={isSupported}
+          onSelectHomeSection={navigateHomeSection}
+          onSelectView={(view) => openWorkspaceView(view)}
+          onOpenLanguageSettings={() => openWorkspaceView('settings', 'language')}
+          onQuickNewRambl={handleQuickNewRambl}
+          onQuickVoiceAssistant={triggerVoiceCapture}
+          onQuickAddBill={handleQuickAddBill}
+          onRequestExit={() => setShowExitDialog(true)}
+        />
+
+        <div className="workspace-content-col">
+          {/* Compact mobile/tablet top bar (hidden on desktop >= 1024px where sidebar is shown) */}
+          <header className="workspace-mobile-topbar">
+            <div className="mobile-brand-group">
+              <span className="brand-mark" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+                <span />
+              </span>
+              <div className="mobile-brand-text">
+                <span className="brand-name">Rambl</span>
+                <span className="mobile-space-caption">
+                  {activeProfile.name} · {KIND_LABELS[activeProfile.kind]}
+                </span>
+              </div>
+            </div>
+
+            <div className="mobile-topbar-actions">
+              <button
+                type="button"
+                className={`subtle-action-button mobile-icon-btn ${
+                  effectiveView === 'updates' ? 'is-active-link' : ''
+                }`}
+                onClick={() => openWorkspaceView('updates')}
+                aria-label={`Updates${updatesBadgeCount > 0 ? ` (${updatesBadgeCount})` : ''}`}
+              >
+                <Bell size={15} strokeWidth={2} />
+                {updatesBadgeCount > 0 && (
+                  <span className="mobile-badge-dot">{updatesBadgeCount}</span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                className="subtle-action-button mobile-icon-btn"
+                onClick={() => setShowExitDialog(true)}
+                disabled={isRecording}
+                aria-label="Exit workspace"
+                title="Exit workspace"
+              >
+                <LogOut size={15} strokeWidth={2} />
+              </button>
+            </div>
+          </header>
+
+          <main className="workspace-main">
+            {effectiveView === 'admin' ? (
+              <Suspense
+                fallback={
+                  <div className="admin-card">
+                    <p className="boot-caption">Loading Admin...</p>
+                  </div>
+                }
+              >
+                <AdminPanel
+                  profiles={profiles}
+                  activeProfileId={activeProfileId}
+                  currentMemberId={currentMember?.id ?? null}
+                  demoMode={demoMode}
+                  onProfilesChanged={(nextList) => setProfiles(nextList)}
+                  onDemoResetComplete={handleDemoResetComplete}
+                  onMakeActive={(id) => lockToProfile(id, null)}
+                  onActiveProfileDeleted={handleActiveProfileDeleted}
+                  onFamilyMembersChanged={handleFamilyMembersChanged}
+                  onSelectDeviceMember={handleSelectDeviceMember}
+                  onPlayConfirmationAudio={(b64, mime) => {
+                    void playBase64Audio(b64, mime, 'confirmation')
+                  }}
+                  onRequestExit={() => setShowExitDialog(true)}
+                  onClose={() => openWorkspaceView('home')}
+                />
+              </Suspense>
+            ) : effectiveView === 'settings' ? (
+              <Suspense
+                fallback={
+                  <div className="admin-card">
+                    <p className="boot-caption">Loading Settings...</p>
+                  </div>
+                }
+              >
+                <SettingsPage
+                  key={`${activeProfile.id}-${activeProfile.language_mix}-${activeProfile.script}-${activeProfile.owner_name}-${activeProfile.name}-${activeProfile.business_type}-${activeProfile.briefing_time ?? ''}`}
+                  profile={activeProfile}
+                  currentMember={currentMember}
+                  focusSection={settingsFocusSection}
+                  notificationPermission={notificationPermission}
+                  isFamilySpace={isFamilySpace}
+                  speakAlerts={speakAlerts}
+                  isRecording={isRecording}
+                  onEnableReminders={enableReminders}
+                  onToggleSpeakAlerts={toggleSpeakAlerts}
+                  onProfileUpdated={handleProfileUpdated}
+                  onBackHome={() => openWorkspaceView('home')}
+                  onOpenAdmin={() => openWorkspaceView('admin')}
+                  onOpenPrivacy={() => openWorkspaceView('privacy')}
+                  onRequestExit={() => setShowExitDialog(true)}
+                />
+              </Suspense>
+            ) : effectiveView === 'updates' ? (
+              <Suspense
+                fallback={
+                  <div className="admin-card">
+                    <p className="boot-caption">Loading Updates...</p>
+                  </div>
+                }
+              >
+                <UpdatesPage
+                  profile={activeProfile}
+                  isFamilySpace={isFamilySpace}
+                  hasClaimedMember={Boolean(currentMember)}
+                  notifications={familyNotifications}
+                  unreadNotifications={unreadNotifications}
+                  tasks={tasks}
+                  goals={goals}
+                  onMarkRead={handleMarkNotificationRead}
+                  onMarkAllRead={handleMarkAllNotificationsRead}
+                  onInspectNotification={handleFocusNotificationTask}
+                  onInspectTask={handleInspectTask}
+                  onInspectGoals={() => navigateHomeSection('goals')}
+                  onBackHome={() => openWorkspaceView('home')}
+                />
+              </Suspense>
+            ) : effectiveView === 'privacy' ? (
+              <Suspense
+                fallback={
+                  <div className="admin-card">
+                    <p className="boot-caption">Loading Privacy &amp; Safety...</p>
+                  </div>
+                }
+              >
+                <PrivacyPage
+                  existingCount={profiles.length}
+                  onNavigate={navigateMarketingPage}
+                  onGetStarted={() => openWorkspaceView('home')}
+                  onOpenAdmin={() => openWorkspaceView('admin')}
+                  onBackInWorkspace={() => openWorkspaceView('settings')}
+                />
+              </Suspense>
+            ) : (
+              <>
+                {/* Dashboard Greeting Header (Resolve-style content column title) */}
+                <header className="dashboard-greeting-bar">
+                  <div className="dashboard-greeting-copy">
+                    <h1 className="dashboard-greeting-title">
+                      {getTimeGreeting()}, {greetingName}
+                    </h1>
+                    <div className="dashboard-greeting-meta">
+                      <span className="identity-space">
+                        {activeProfile.name} · {KIND_LABELS[activeProfile.kind]}
+                      </span>
+                      {currentMember && (
+                        <span className="identity-chip is-member-identity">
+                          <UserCheck size={12} strokeWidth={2} />
+                          <span>
+                            You are {currentMember.name} · {FAMILY_ROLE_LABELS[currentMember.role]}
+                          </span>
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        className="identity-chip is-clickable"
+                        onClick={() => openWorkspaceView('settings', 'language')}
+                        title="Change space language"
+                      >
+                        <Globe size={12} strokeWidth={2} />
+                        <span>{languageLabel}</span>
+                      </button>
+                      {activeProfile.briefing_time && (
+                        <span className="identity-meta-item">
+                          <Clock size={12} strokeWidth={2} />
+                          <span>Briefing {activeProfile.briefing_time} IST</span>
+                        </span>
+                      )}
+                      {!isLoadingTasks && (
+                        <span className="identity-meta-item">
+                          {openCount === 0
+                            ? 'All clear'
+                            : `${openCount} ${openCount === 1 ? 'task open' : 'tasks open'}`}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="header-actions">
+                    {notificationPermission === 'default' && (
+                      <button
+                        type="button"
+                        className="subtle-action-button"
+                        onClick={() => void enableReminders()}
+                      >
+                        <Bell size={14} strokeWidth={2} />
+                        <span>Enable reminders</span>
+                      </button>
+                    )}
+
+                    {notificationPermission === 'granted' && (
+                      <span
+                        className="reminders-on-label"
+                        title="Browser reminders active while tab is open"
+                      >
+                        <BellRing size={13} strokeWidth={2} />
+                        <span>Reminders on</span>
+                      </span>
+                    )}
+
+                    <button
+                      type="button"
+                      className={`digest-button ${activeAudioKind === 'digest' ? 'is-speaking' : ''}`}
+                      onClick={() => void handleSpeakDigest()}
+                      disabled={isDigestLoading || isRecording}
+                    >
+                      {isDigestLoading ? (
+                        <>
+                          <Loader2 className="icon-spin" size={15} strokeWidth={2} />
+                          <span>Preparing...</span>
+                        </>
+                      ) : activeAudioKind === 'digest' ? (
+                        <>
+                          <Square size={13} fill="currentColor" strokeWidth={2} />
+                          <span>Stop digest</span>
+                        </>
+                      ) : (
+                        <>
+                          <Volume2 size={15} strokeWidth={2} />
+                          <span>Speak my day</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </header>
+
+                {visibleError && (
                 <div className="error-banner" role="alert">
                   <AlertCircle size={17} strokeWidth={2} className="error-icon" />
                   <p className="error-text">{visibleError}</p>
@@ -2039,100 +2412,81 @@ export default function App() {
                   onDraftReminder={handleDraftDuesReminder}
                 />
               )}
-            </>
-          ) : null}
-        </main>
+              </>
+            )}
+          </main>
+        </div>
 
-        {/* Mobile bottom tab bar with raised center capture orb */}
-        {activeProfile && (
-          <nav className="mobile-bottom-bar" aria-label="Mobile navigation">
-            <button
-              type="button"
-              className={`mobile-tab-btn ${!showAdmin ? 'is-active' : ''}`}
-              onClick={() => {
-                if (showAdmin) setShowAdmin(false)
-                window.scrollTo({ top: 0, behavior: 'smooth' })
-              }}
-            >
-              <LayoutGrid size={19} strokeWidth={1.9} />
-              <span>Board</span>
-            </button>
+        {/* Mobile/tablet bottom tab bar (< 1024px) with raised center capture orb + Profile/Exit access */}
+        <nav className="mobile-bottom-bar" aria-label="Mobile navigation">
+          <button
+            type="button"
+            className={`mobile-tab-btn ${effectiveView === 'home' && activeHomeSection !== 'goals' ? 'is-active' : ''}`}
+            onClick={() => navigateHomeSection('home')}
+          >
+            <LayoutGrid size={19} strokeWidth={1.9} />
+            <span>Board</span>
+          </button>
 
-            <button
-              type="button"
-              className={`mobile-center-mic ${isRecording ? 'is-recording' : ''} ${isProcessing ? 'is-processing' : ''}`}
-              disabled={isProcessing || (!isRecording && !isSupported)}
-              aria-label={
-                isRecording
-                  ? 'Stop recording and sort'
-                  : isProcessing
-                    ? 'Sorting your voice note'
-                    : 'Tap to rambl'
-              }
-              onClick={() => {
-                if (showAdmin) {
-                  setShowAdmin(false)
-                  window.setTimeout(() => {
-                    document
-                      .getElementById('capture-dock')
-                      ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-                  }, 80)
-                  stopAudio()
-                  setErrorMessage(null)
-                  void startRecording()
-                  return
-                }
-                if (isRecording) {
-                  stopRecording()
-                } else {
-                  document
-                    .getElementById('capture-dock')
-                    ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-                  stopAudio()
-                  setErrorMessage(null)
-                  void startRecording()
-                }
-              }}
-            >
-              {isProcessing ? (
-                <Loader2 className="icon-spin" size={22} strokeWidth={2.2} />
-              ) : isRecording ? (
-                <Square size={18} fill="currentColor" strokeWidth={2} />
-              ) : (
-                <Mic size={22} strokeWidth={2} />
-              )}
-            </button>
+          <button
+            type="button"
+            className={`mobile-tab-btn ${effectiveView === 'home' && activeHomeSection === 'goals' ? 'is-active' : ''}`}
+            onClick={() => navigateHomeSection('goals')}
+          >
+            <Target size={19} strokeWidth={1.9} />
+            <span>Goals</span>
+          </button>
 
-            <button
-              type="button"
-              className="mobile-tab-btn"
-              onClick={() => {
-                if (showAdmin) setShowAdmin(false)
-                window.setTimeout(() => {
-                  document
-                    .getElementById('goals-section')
-                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-                }, 40)
-              }}
-            >
-              <Target size={19} strokeWidth={1.9} />
-              <span>Goals</span>
-            </button>
+          <button
+            type="button"
+            className={`mobile-center-mic ${isRecording ? 'is-recording' : ''} ${isProcessing ? 'is-processing' : ''}`}
+            disabled={isProcessing || (!isRecording && !isSupported)}
+            aria-label={
+              isRecording
+                ? 'Stop recording and sort'
+                : isProcessing
+                  ? 'Sorting your voice note'
+                  : 'Tap to rambl'
+            }
+            onClick={triggerVoiceCapture}
+          >
+            {isProcessing ? (
+              <Loader2 className="icon-spin" size={22} strokeWidth={2.2} />
+            ) : isRecording ? (
+              <Square size={18} fill="currentColor" strokeWidth={2} />
+            ) : (
+              <Mic size={22} strokeWidth={2} />
+            )}
+          </button>
 
-            <button
-              type="button"
-              className={`mobile-tab-btn ${showAdmin ? 'is-active' : ''}`}
-              onClick={() => {
-                stopAudio()
-                setShowAdmin((prev) => !prev)
-              }}
-              disabled={isRecording}
-            >
-              <SlidersHorizontal size={19} strokeWidth={1.9} />
-              <span>Admin</span>
-            </button>
-          </nav>
-        )}
+          <button
+            type="button"
+            className={`mobile-tab-btn ${effectiveView === 'settings' || effectiveView === 'privacy' ? 'is-active' : ''}`}
+            onClick={() => openWorkspaceView('settings')}
+          >
+            <User size={19} strokeWidth={1.9} />
+            <span>Profile</span>
+          </button>
+
+          <button
+            type="button"
+            className={`mobile-tab-btn ${effectiveView === 'admin' ? 'is-active' : ''}`}
+            onClick={() =>
+              openWorkspaceView(effectiveView === 'admin' ? 'home' : 'admin')
+            }
+            disabled={isRecording}
+          >
+            <SlidersHorizontal size={19} strokeWidth={1.9} />
+            <span>Admin</span>
+          </button>
+        </nav>
+
+        <ExitWorkspaceDialog
+          open={showExitDialog}
+          spaceName={activeProfile.name}
+          onCancel={() => setShowExitDialog(false)}
+          onConfirm={handleConfirmExitWorkspace}
+        />
       </div>
     </MotionConfig>
   )

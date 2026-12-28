@@ -680,6 +680,7 @@ export function CaptureDock({
         {canScanDocuments && (
           <div className="doc-upload-stage">
             <input
+              id="bill-upload-input"
               ref={fileInputRef}
               type="file"
               accept=".pdf,image/png,image/jpeg,image/tiff"

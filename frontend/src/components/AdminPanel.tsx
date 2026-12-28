@@ -5,6 +5,7 @@ import {
   Check,
   Edit3,
   Loader2,
+  LogOut,
   Mic,
   Plus,
   RotateCcw,
@@ -48,6 +49,7 @@ interface AdminPanelProps {
   onFamilyMembersChanged: (profileId: string, members: FamilyMember[]) => void
   onSelectDeviceMember: (profileId: string, member: FamilyMember) => void
   onPlayConfirmationAudio: (base64Audio: string, mimeType: string) => void
+  onRequestExit?: () => void
   onClose: () => void
 }
 
@@ -70,6 +72,7 @@ export default function AdminPanel({
   onFamilyMembersChanged,
   onSelectDeviceMember,
   onPlayConfirmationAudio,
+  onRequestExit,
   onClose,
 }: AdminPanelProps) {
   const [adminError, setAdminError] = useState<string | null>(null)
@@ -341,10 +344,23 @@ export default function AdminPanel({
           </div>
         </div>
 
-        <button type="button" className="subtle-action-button" onClick={openCreateForm}>
-          <Plus size={14} strokeWidth={2} />
-          <span>New space form</span>
-        </button>
+        <div className="admin-header-actions">
+          <button type="button" className="subtle-action-button" onClick={openCreateForm}>
+            <Plus size={14} strokeWidth={2} />
+            <span>New space form</span>
+          </button>
+          {activeProfileId && onRequestExit && (
+            <button
+              type="button"
+              className="subtle-action-button"
+              onClick={onRequestExit}
+              disabled={isRecording}
+            >
+              <LogOut size={14} strokeWidth={2} />
+              <span>Exit workspace</span>
+            </button>
+          )}
+        </div>
       </header>
 
       {displayedError && (

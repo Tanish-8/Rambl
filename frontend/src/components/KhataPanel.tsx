@@ -108,7 +108,7 @@ export function KhataPanel({
   }
 
   return (
-    <section className="khata-panel" aria-label={`Khata ledger for ${profileName}`}>
+    <section id="khata-section" className="khata-panel" aria-label={`Khata ledger for ${profileName}`}>
       <header className="khata-header">
         <div className="khata-title-group">
           <BookOpen size={16} strokeWidth={2} className="briefing-icon" />
