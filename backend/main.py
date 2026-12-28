@@ -22,6 +22,13 @@ from backend import db
 from backend.briefing_service import generate_morning_briefing
 from backend.config import Settings, load_backend_dotenv
 from backend.data_fetchers import BriefingDataFetcher
+from backend.doc_extract import (
+    ALLOWED_DOCUMENT_MIME_EXTENSIONS,
+    DOC_AI_POLL_INTERVAL_SECONDS,
+    DocumentFeatureDisabledError,
+    DocumentProposalStore,
+    extract_document_proposal,
+)
 from backend.profile_setup import ProposalStore, build_profile_setup_proposal
 from backend.sarvam_service import (
     SarvamConfigError,
@@ -32,11 +39,15 @@ from backend.sarvam_service import (
 )
 from backend.schemas import (
     DEFAULT_PROFILE_ID,
+    MAX_LEDGER_AMOUNT_INR,
     BriefingRequest,
     BriefingResponse,
     DeleteResponse,
     DigestRequest,
     DigestResponse,
+    DocumentConfirmRequest,
+    DocumentConfirmResponse,
+    DocumentProposalResponse,
     DuesReminderDraftRequest,
     DuesReminderDraftResponse,
     ExtractedLedgerEntry,
@@ -56,6 +67,8 @@ from backend.schemas import (
     TaskOut,
     TaskPatchRequest,
     TextTasksRequest,
+    TranslateRequest,
+    TranslateResponse,
     VoiceTasksResponse,
 )
 
@@ -140,16 +153,51 @@ async def _read_validated_audio(file: UploadFile, max_bytes: int) -> tuple[bytes
     return b"".join(chunks), safe_filename, base_mime
 
 
+async def _read_validated_document(file: UploadFile, max_bytes: int) -> tuple[bytes, str, str]:
+    base_mime = _normalize_mime_type(file.content_type)
+    ext = ALLOWED_DOCUMENT_MIME_EXTENSIONS.get(base_mime)
+    if ext is None:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Unsupported file type. Upload a PDF, PNG, JPEG, or TIFF bill or notice.",
+        )
+
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(UPLOAD_CHUNK_SIZE)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail="Document file is too large. Maximum size is 5 MB.",
+            )
+        chunks.append(chunk)
+
+    if total == 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded document was empty. Please select a valid bill or notice.",
+        )
+
+    safe_filename = f"rambl_document{ext}"
+    return b"".join(chunks), safe_filename, base_mime
+
+
 def create_app(
     settings: Settings | None = None,
     pipeline: SarvamPipeline | None = None,
     fetcher: BriefingDataFetcher | None = None,
+    doc_poll_interval_seconds: float = DOC_AI_POLL_INTERVAL_SECONDS,
 ) -> FastAPI:
     """Create and configure the Rambl FastAPI application."""
     app_settings = settings or Settings.from_env()
     app_pipeline = pipeline or SarvamPipeline(app_settings)
     app_fetcher = fetcher or BriefingDataFetcher()
     proposal_store = ProposalStore()
+    doc_proposal_store = DocumentProposalStore()
     limiter = Limiter(key_func=get_remote_address)
 
     @asynccontextmanager
@@ -173,6 +221,7 @@ def create_app(
     application.state.pipeline = app_pipeline
     application.state.fetcher = app_fetcher
     application.state.proposal_store = proposal_store
+    application.state.doc_proposal_store = doc_proposal_store
 
     application.add_middleware(SecurityHeadersMiddleware)
     application.add_middleware(
@@ -538,10 +587,15 @@ def create_app(
                 detail="We couldn't hear any speech in that recording. Please try again.",
             )
 
+        decision = await app_pipeline.classify_intent(
+            transcript,
+            include_ledger=(profile.kind == "business"),
+        )
         extracted_tasks, extracted_ledger, fallback_used = await app_pipeline.extract_capture(
             transcript,
             include_ledger=(profile.kind == "business"),
             vocabulary=profile.vocabulary,
+            intent_hint=decision.intent if decision else None,
         )
         saved_tasks = (
             await asyncio.to_thread(
@@ -589,6 +643,9 @@ def create_app(
             audio_mime_type="audio/wav",
             fallback_used=fallback_used,
             tts_warning=tts_warning,
+            detected_intent=decision.intent if decision else None,
+            intent_label=decision.label if decision else None,
+            intent_probability=decision.probability if decision else None,
         )
 
     @application.post("/api/text-tasks", response_model=VoiceTasksResponse)
@@ -599,10 +656,15 @@ def create_app(
     ) -> VoiceTasksResponse:
         del request  # required by slowapi decorator
         profile = await _require_profile(payload.profile_id)
+        decision = await app_pipeline.classify_intent(
+            payload.text,
+            include_ledger=(profile.kind == "business"),
+        )
         extracted_tasks, extracted_ledger, fallback_used = await app_pipeline.extract_capture(
             payload.text,
             include_ledger=(profile.kind == "business"),
             vocabulary=profile.vocabulary,
+            intent_hint=decision.intent if decision else None,
         )
         saved_tasks = (
             await asyncio.to_thread(
@@ -650,6 +712,138 @@ def create_app(
             audio_mime_type="audio/wav",
             fallback_used=fallback_used,
             tts_warning=tts_warning,
+            detected_intent=decision.intent if decision else None,
+            intent_label=decision.label if decision else None,
+            intent_probability=decision.probability if decision else None,
+        )
+
+    # ---- Mayura / Sarvam Translate (Display-First Language Bridge) ----
+
+    @application.post("/api/translate", response_model=TranslateResponse)
+    @limiter.limit(app_settings.rate_limit)
+    async def translate_text_route(
+        request: Request,
+        payload: TranslateRequest,
+    ) -> TranslateResponse:
+        del request  # required by slowapi decorator
+        profile = await _require_profile(payload.profile_id)
+        return await app_pipeline.translate_text(
+            text=payload.text,
+            profile=profile,
+            db_path=app_settings.db_path,
+            source_language_code=payload.source_language_code,
+        )
+
+    # ---- Document AI / Sarvam Extract (Paper Bill/Notice Proposal & Confirm) ----
+
+    @application.post("/api/document-extract", response_model=DocumentProposalResponse)
+    @limiter.limit(app_settings.rate_limit)
+    async def document_extract_propose(
+        request: Request,
+        file: UploadFile = File(...),
+        profile_id: str = Form(...),
+    ) -> DocumentProposalResponse:
+        del request  # required by slowapi decorator
+        profile = await _require_profile(profile_id.strip())
+        if profile.kind not in ("business", "family"):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Bill and notice scanning is available in Business and Family spaces.",
+            )
+
+        file_bytes, safe_filename, base_mime = await _read_validated_document(
+            file, app_settings.max_document_upload_bytes
+        )
+        try:
+            return await extract_document_proposal(
+                file_bytes=file_bytes,
+                safe_filename=safe_filename,
+                mime_type=base_mime,
+                profile=profile,
+                pipeline=app_pipeline,
+                store=doc_proposal_store,
+                poll_interval_seconds=doc_poll_interval_seconds,
+            )
+        except DocumentFeatureDisabledError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "Bill and notice scanning is currently disabled. "
+                    "You can still speak or type it into Rambl."
+                ),
+            ) from exc
+        except SarvamConfigError as exc:
+            logger.error("doc_ai_config_missing")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "Document scanning is not configured on the server. "
+                    "You can still speak or type it into Rambl."
+                ),
+            ) from exc
+        except SarvamUpstreamError as exc:
+            logger.warning("doc_ai_upstream_failure http_status=%s", exc.status_code)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=(
+                    "Could not read that bill or notice right now. "
+                    "You can still speak or type it into Rambl."
+                ),
+            ) from exc
+
+    @application.post("/api/document-extract/confirm", response_model=DocumentConfirmResponse)
+    @limiter.limit(app_settings.rate_limit)
+    async def document_extract_confirm(
+        request: Request,
+        payload: DocumentConfirmRequest,
+    ) -> DocumentConfirmResponse:
+        del request  # required by slowapi decorator
+        stored = doc_proposal_store.pop(payload.proposal_id)
+        if stored is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Document proposal expired or was already saved. Please upload again.",
+            )
+
+        profile = await _require_profile(stored.profile_id)
+        if profile.kind not in ("business", "family"):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Target space does not support bill or notice capture.",
+            )
+
+        saved_ledger: list[LedgerEntryOut] = []
+        if (
+            payload.save_ledger
+            and profile.kind == "business"
+            and not stored.unclear_amount
+            and stored.proposed_ledger is not None
+            and stored.proposed_ledger.amount_inr is not None
+            and 0 < stored.proposed_ledger.amount_inr <= MAX_LEDGER_AMOUNT_INR
+        ):
+            ledger_entry = stored.proposed_ledger
+            if payload.ledger_kind is not None:
+                ledger_entry = ledger_entry.model_copy(update={"kind": payload.ledger_kind})
+            saved_ledger = await asyncio.to_thread(
+                db.insert_ledger_entries,
+                app_settings.db_path,
+                [ledger_entry],
+                profile.id,
+            )
+
+        saved_tasks: list[TaskOut] = []
+        if payload.save_tasks and stored.proposed_tasks:
+            saved_tasks = await asyncio.to_thread(
+                db.insert_tasks,
+                app_settings.db_path,
+                stored.proposed_tasks,
+                profile.id,
+            )
+
+        return DocumentConfirmResponse(
+            profile_id=profile.id,
+            tasks=saved_tasks,
+            ledger_entries=saved_ledger,
         )
 
     # ---- Khata Ledger API ----

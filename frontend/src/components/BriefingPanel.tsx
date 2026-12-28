@@ -1,6 +1,8 @@
+import { useState } from 'react'
 import {
   AlertCircle,
   ExternalLink,
+  Languages,
   Loader2,
   Play,
   RefreshCw,
@@ -10,8 +12,20 @@ import {
   VolumeX,
 } from 'lucide-react'
 import { motion } from 'motion/react'
-import type { BriefingResponse, Profile } from '../types'
+import { ApiRequestError, translateText } from '../api'
+import type { BriefingCard, BriefingResponse, Profile } from '../types'
 import { formatFetchedTime, isSafeHttpUrl } from '../utils/time'
+
+interface CardTranslationState {
+  open: boolean
+  loading: boolean
+  translatedTitle: string | null
+  translatedBody: string | null
+  targetLang: string | null
+  cached: boolean
+  warning: string | null
+  error: string | null
+}
 
 interface BriefingPanelProps {
   profile: Profile
@@ -53,11 +67,77 @@ export function BriefingPanel({
   onGenerateBriefing,
   onToggleAudio,
 }: BriefingPanelProps) {
+  const [cardTranslations, setCardTranslations] = useState<Record<string, CardTranslationState>>({})
+
   const hasAudio = Boolean(
     briefing &&
       ((briefing.audio_segments && briefing.audio_segments.length > 0) ||
         briefing.audio_base64),
   )
+
+  async function handleToggleCardTranslate(card: BriefingCard, cardKey: string) {
+    const existing = cardTranslations[cardKey]
+    if (existing?.loading) return
+    if (existing && (existing.translatedTitle || existing.translatedBody)) {
+      setCardTranslations((prev) => ({
+        ...prev,
+        [cardKey]: { ...existing, open: !existing.open },
+      }))
+      return
+    }
+
+    setCardTranslations((prev) => ({
+      ...prev,
+      [cardKey]: {
+        open: true,
+        loading: true,
+        translatedTitle: null,
+        translatedBody: null,
+        targetLang: null,
+        cached: false,
+        warning: null,
+        error: null,
+      },
+    }))
+
+    try {
+      const [titleRes, bodyRes] = await Promise.all([
+        translateText(card.title, profile.id),
+        card.body.trim() ? translateText(card.body, profile.id) : Promise.resolve(null),
+      ])
+      setCardTranslations((prev) => ({
+        ...prev,
+        [cardKey]: {
+          open: true,
+          loading: false,
+          translatedTitle: titleRes.translated_text,
+          translatedBody: bodyRes ? bodyRes.translated_text : null,
+          targetLang: titleRes.target_language_code,
+          cached: Boolean(titleRes.cached && (!bodyRes || bodyRes.cached)),
+          warning: titleRes.warning ?? bodyRes?.warning ?? null,
+          error: null,
+        },
+      }))
+    } catch (err) {
+      const msg =
+        err instanceof ApiRequestError
+          ? err.message
+          : 'Could not translate this card right now.'
+      setCardTranslations((prev) => ({
+        ...prev,
+        [cardKey]: {
+          open: true,
+          loading: false,
+          translatedTitle: null,
+          translatedBody: null,
+          targetLang: null,
+          cached: false,
+          warning: null,
+          error: msg,
+        },
+      }))
+    }
+  }
 
   return (
     <motion.section
@@ -155,14 +235,59 @@ export function BriefingPanel({
             <div className="briefing-cards-grid">
               {briefing.cards.map((card, index) => {
                 const fetchedLabel = formatFetchedTime(card.fetched_at)
+                const cardKey = `${profile.id}:${profile.language_mix}:${profile.script}:${index}:${card.title}`
+                const tr = cardTranslations[cardKey]
+
                 return (
                   <article key={`${card.title}-${index}`} className="briefing-card">
                     <div className="briefing-card-top">
                       <h3 className="briefing-card-title">{card.title}</h3>
-                      {card.stale && <span className="stale-marker">Stale</span>}
+                      <div className="briefing-card-top-right">
+                        {card.stale && <span className="stale-marker">Stale</span>}
+                        <button
+                          type="button"
+                          className={`translate-toggle-btn ${tr?.open ? 'is-active' : ''}`}
+                          onClick={() => void handleToggleCardTranslate(card, cardKey)}
+                          disabled={tr?.loading}
+                          aria-pressed={Boolean(tr?.open)}
+                        >
+                          {tr?.loading ? (
+                            <Loader2 className="icon-spin" size={12} strokeWidth={2} />
+                          ) : (
+                            <Languages size={12} strokeWidth={2} />
+                          )}
+                          <span>{tr?.open && !tr.loading ? 'Hide' : 'Translate'}</span>
+                        </button>
+                      </div>
                     </div>
 
                     <p className="briefing-card-body">{card.body}</p>
+
+                    {tr?.open && (
+                      <div className="translation-block">
+                        {tr.loading ? (
+                          <span className="translation-meta">Translating...</span>
+                        ) : tr.error ? (
+                          <span className="translation-error">{tr.error}</span>
+                        ) : (
+                          <>
+                            <div className="translation-meta-row">
+                              <span className="translation-meta">
+                                {tr.targetLang ?? profile.tts_language_code}
+                                {tr.cached ? ' · cached' : ''}
+                              </span>
+                            </div>
+                            {tr.translatedTitle && (
+                              <p className="translation-title">{tr.translatedTitle}</p>
+                            )}
+                            {tr.translatedBody && (
+                              <p className="translation-body">{tr.translatedBody}</p>
+                            )}
+                            {tr.warning && <p className="translation-warning">{tr.warning}</p>}
+                          </>
+                        )}
+                      </div>
+                    )}
 
                     {card.meta_note && <p className="briefing-card-note">{card.meta_note}</p>}
 

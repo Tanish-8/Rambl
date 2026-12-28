@@ -17,6 +17,7 @@ DEFAULT_FLASH_TELUGU_SPEAKER = "kavitha_te_conversation"
 DEFAULT_TTS_LANGUAGE = "te-IN"
 DEFAULT_DB_PATH = BACKEND_DIR / "rambl.db"
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+MAX_DOCUMENT_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB
 
 ALLOWED_CORS_ORIGINS: tuple[str, ...] = (
     "http://localhost:5173",
@@ -24,6 +25,13 @@ ALLOWED_CORS_ORIGINS: tuple[str, ...] = (
 )
 
 TtsModelKind = Literal["beta", "flash"]
+
+
+def _parse_bool_env(name: str, default: bool = True) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
 
 
 def load_backend_dotenv() -> None:
@@ -47,6 +55,10 @@ class Settings:
     cors_origins: tuple[str, ...] = ALLOWED_CORS_ORIGINS
     rate_limit: str = "20/minute"
     max_upload_bytes: int = MAX_UPLOAD_BYTES
+    max_document_upload_bytes: int = MAX_DOCUMENT_UPLOAD_BYTES
+    enable_translate: bool = True
+    enable_doc_ai: bool = True
+    enable_prism: bool = True
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -62,6 +74,9 @@ class Settings:
             sarvam_tts_speaker=raw_tts_speaker,
             db_path=db_path,
             rate_limit=rate_limit,
+            enable_translate=_parse_bool_env("RAMBL_ENABLE_TRANSLATE", True),
+            enable_doc_ai=_parse_bool_env("RAMBL_ENABLE_DOC_AI", True),
+            enable_prism=_parse_bool_env("RAMBL_ENABLE_PRISM", True),
         )
 
     @property

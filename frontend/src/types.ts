@@ -158,6 +158,67 @@ export interface VoiceTasksResponse {
   audio_mime_type: string
   fallback_used: boolean
   tts_warning: string | null
+  detected_intent: string | null
+  intent_label: string | null
+  intent_probability: number | null
+}
+
+export interface TranslateResponse {
+  original_text: string
+  translated_text: string
+  source_language_code: string
+  target_language_code: string
+  model_used: string
+  cached: boolean
+  fallback_used: boolean
+  script_guard_passed: boolean
+  warning: string | null
+}
+
+export type DocumentKind = 'bill' | 'receipt' | 'invoice' | 'notice' | 'other'
+export type FieldCertainty = 'clear' | 'unclear' | 'missing'
+
+export interface DocumentExtractedFields {
+  vendor: string | null
+  document_kind: DocumentKind
+  amount_inr: number | null
+  amount_status: FieldCertainty
+  document_date: string | null
+  due_date: string | null
+  summary: string
+  confidence_note: string | null
+}
+
+export interface ExtractedLedgerDraft {
+  kind: LedgerKind
+  amount_inr: number | null
+  party_name: string | null
+  note: string
+}
+
+export interface ExtractedTaskDraft {
+  title: string
+  when: WhenBucket
+  due_hint: string
+  priority: PriorityLevel
+  reminder_at: string | null
+}
+
+export interface DocumentProposalResponse {
+  proposal_id: string
+  profile_id: string
+  filename: string
+  extracted: DocumentExtractedFields
+  proposed_ledger: ExtractedLedgerDraft | null
+  proposed_tasks: ExtractedTaskDraft[]
+  unclear_amount: boolean
+  warning: string | null
+}
+
+export interface DocumentConfirmResponse {
+  profile_id: string
+  tasks: Task[]
+  ledger_entries: LedgerEntry[]
 }
 
 export interface DigestResponse {

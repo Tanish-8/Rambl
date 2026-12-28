@@ -349,6 +349,18 @@ def init_db(db_path: Path) -> None:
 
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS translation_cache (
+                cache_key TEXT PRIMARY KEY,
+                translated_text TEXT NOT NULL,
+                source_language_code TEXT NOT NULL,
+                model_used TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS ledger_entries (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 profile_id TEXT NOT NULL REFERENCES profiles(id),
@@ -917,4 +929,54 @@ def set_briefing_cache(
                 fetched_at = excluded.fetched_at
             """,
             (cache_key, payload_json, fetched_at),
+        )
+
+
+# ---- Translation Cache ----
+
+
+def get_translation_cache(db_path: Path, cache_key: str) -> tuple[str, str, str] | None:
+    """Fetch cached (translated_text, source_language_code, model_used), or None."""
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT translated_text, source_language_code, model_used
+            FROM translation_cache
+            WHERE cache_key = ?
+            """,
+            (cache_key,),
+        ).fetchone()
+    if row is None:
+        return None
+    return (
+        str(row["translated_text"]),
+        str(row["source_language_code"]),
+        str(row["model_used"]),
+    )
+
+
+def set_translation_cache(
+    db_path: Path,
+    cache_key: str,
+    *,
+    translated_text: str,
+    source_language_code: str,
+    model_used: str,
+) -> None:
+    """Upsert a cached translation entry in SQLite."""
+    created_at = datetime.now(UTC).isoformat()
+    with _connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO translation_cache (
+                cache_key, translated_text, source_language_code, model_used, created_at
+            )
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(cache_key) DO UPDATE SET
+                translated_text = excluded.translated_text,
+                source_language_code = excluded.source_language_code,
+                model_used = excluded.model_used,
+                created_at = excluded.created_at
+            """,
+            (cache_key, translated_text, source_language_code, model_used, created_at),
         )

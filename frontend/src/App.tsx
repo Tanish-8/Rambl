@@ -40,6 +40,7 @@ import { type RecordedClip, useAudioRecorder } from './hooks/useAudioRecorder'
 import { useReminderNotifications } from './hooks/useReminderNotifications'
 import type {
   BriefingResponse,
+  DocumentConfirmResponse,
   DuesReminderDraftResponse,
   LanguageMix,
   LedgerEntry,
@@ -86,6 +87,7 @@ interface LastCaptureState {
   audioMimeType: string
   fallbackUsed: boolean
   ttsWarning: string | null
+  intentLabel: string | null
   source: 'voice' | 'text'
 }
 
@@ -421,6 +423,7 @@ export default function App() {
         audioMimeType: result.audio_mime_type,
         fallbackUsed: result.fallback_used,
         ttsWarning: result.tts_warning,
+        intentLabel: result.intent_label ?? null,
         source,
       })
 
@@ -472,6 +475,23 @@ export default function App() {
   } = useAudioRecorder((clip) => {
     void handleClipReady(clip)
   })
+
+  const handleDocumentSaved = useCallback(
+    async (result: DocumentConfirmResponse) => {
+      if (!activeProfileId) return
+      if (result.tasks.length > 0) {
+        setTasks((prev) => {
+          const existingIds = new Set(result.tasks.map((t) => t.id))
+          const filtered = prev.filter((t) => !existingIds.has(t.id))
+          return [...result.tasks, ...filtered]
+        })
+      }
+      if (result.ledger_entries.length > 0) {
+        await refreshLedger(activeProfileId)
+      }
+    },
+    [activeProfileId, refreshLedger],
+  )
 
   const handleSubmitText = useCallback(
     async (text: string) => {
@@ -977,6 +997,8 @@ export default function App() {
 
               {/* 2. Capture dock */}
               <CaptureDock
+                key={activeProfile.id}
+                profileId={activeProfile.id}
                 profileKind={activeProfile.kind}
                 businessType={activeProfile.business_type}
                 isRecording={isRecording}
@@ -992,6 +1014,7 @@ export default function App() {
                         hasAudio: Boolean(lastCapture.audioBase64),
                         fallbackUsed: lastCapture.fallbackUsed,
                         ttsWarning: lastCapture.ttsWarning,
+                        intentLabel: lastCapture.intentLabel,
                         source: lastCapture.source,
                       }
                     : null
@@ -1005,6 +1028,7 @@ export default function App() {
                 }}
                 onStopRecording={stopRecording}
                 onSubmitText={handleSubmitText}
+                onDocumentSaved={handleDocumentSaved}
                 onReplayConfirmation={() => {
                   if (!lastCapture?.audioBase64) return
                   if (activeAudioKind === 'confirmation') {
@@ -1021,6 +1045,9 @@ export default function App() {
 
               {/* 3. Task board */}
               <TaskBoard
+                profileId={activeProfile.id}
+                languageMix={activeProfile.language_mix}
+                script={activeProfile.script}
                 spaceName={activeProfile.name}
                 tasks={tasks}
                 isLoading={isLoadingTasks}

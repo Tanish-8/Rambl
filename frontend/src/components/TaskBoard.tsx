@@ -7,19 +7,35 @@ import {
   Clock,
   Flag,
   Inbox,
+  Languages,
+  Loader2,
   Sunrise,
   Trash2,
   X,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
-import type { Task, WhenBucket } from '../types'
+import { ApiRequestError, translateText } from '../api'
+import type { LanguageMix, ScriptMode, Task, WhenBucket } from '../types'
 import {
   formatReminderLabel,
   isoToIstDatetimeLocal,
   istDatetimeLocalToIso,
 } from '../utils/time'
 
+interface TaskTranslationState {
+  open: boolean
+  loading: boolean
+  translatedText: string | null
+  targetLang: string | null
+  cached: boolean
+  warning: string | null
+  error: string | null
+}
+
 interface TaskBoardProps {
+  profileId: string
+  languageMix: LanguageMix
+  script: ScriptMode
   spaceName: string
   tasks: Task[]
   isLoading: boolean
@@ -77,6 +93,9 @@ function tasksForColumn(tasks: Task[], bucket: WhenBucket): Task[] {
 }
 
 export function TaskBoard({
+  profileId,
+  languageMix,
+  script,
   spaceName,
   tasks,
   isLoading,
@@ -87,7 +106,64 @@ export function TaskBoard({
 }: TaskBoardProps) {
   const [editingReminderId, setEditingReminderId] = useState<number | null>(null)
   const [draftReminderLocal, setDraftReminderLocal] = useState('')
+  const [taskTranslations, setTaskTranslations] = useState<Record<string, TaskTranslationState>>({})
   const boardIsCompletelyEmpty = !isLoading && tasks.length === 0
+
+  async function handleToggleTaskTranslate(task: Task, cacheKey: string) {
+    const existing = taskTranslations[cacheKey]
+    if (existing?.loading) return
+    if (existing && existing.translatedText) {
+      setTaskTranslations((prev) => ({
+        ...prev,
+        [cacheKey]: { ...existing, open: !existing.open },
+      }))
+      return
+    }
+
+    setTaskTranslations((prev) => ({
+      ...prev,
+      [cacheKey]: {
+        open: true,
+        loading: true,
+        translatedText: null,
+        targetLang: null,
+        cached: false,
+        warning: null,
+        error: null,
+      },
+    }))
+
+    try {
+      const res = await translateText(task.title, profileId)
+      setTaskTranslations((prev) => ({
+        ...prev,
+        [cacheKey]: {
+          open: true,
+          loading: false,
+          translatedText: res.translated_text,
+          targetLang: res.target_language_code,
+          cached: res.cached,
+          warning: res.warning,
+          error: null,
+        },
+      }))
+    } catch (err) {
+      const msg =
+        err instanceof ApiRequestError ? err.message : 'Could not translate this task right now.'
+      setTaskTranslations((prev) => ({
+        ...prev,
+        [cacheKey]: {
+          open: true,
+          loading: false,
+          translatedText: null,
+          targetLang: null,
+          cached: false,
+          warning: null,
+          error: msg,
+        },
+      }))
+    }
+  }
 
   function openReminderEditor(task: Task) {
     setEditingReminderId(task.id)
@@ -147,6 +223,8 @@ export function TaskBoard({
                     const isBusy = pendingTaskIds.has(task.id)
                     const isEditingReminder = editingReminderId === task.id
                     const isOverdue = !task.done && task.overdue
+                    const trKey = `${profileId}:${languageMix}:${script}:${task.id}:${task.title}`
+                    const tr = taskTranslations[trKey]
 
                     return (
                       <motion.li
@@ -174,6 +252,29 @@ export function TaskBoard({
 
                         <div className="task-content">
                           <p className="task-title">{task.title}</p>
+
+                          {tr?.open && (
+                            <div className="translation-block is-compact">
+                              {tr.loading ? (
+                                <span className="translation-meta">Translating...</span>
+                              ) : tr.error ? (
+                                <span className="translation-error">{tr.error}</span>
+                              ) : (
+                                <>
+                                  <span className="translation-meta">
+                                    {tr.targetLang}
+                                    {tr.cached ? ' · cached' : ''}
+                                  </span>
+                                  {tr.translatedText && (
+                                    <p className="translation-body">{tr.translatedText}</p>
+                                  )}
+                                  {tr.warning && (
+                                    <p className="translation-warning">{tr.warning}</p>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          )}
 
                           {(isOverdue || task.priority === 'high' || task.reminder_at || task.due_hint) && (
                             <div className="task-tags">
@@ -246,6 +347,24 @@ export function TaskBoard({
                         </div>
 
                         <div className="task-actions">
+                          <button
+                            type="button"
+                            className={`task-icon-btn ${tr?.open ? 'has-reminder' : ''}`}
+                            onClick={() => void handleToggleTaskTranslate(task, trKey)}
+                            disabled={tr?.loading}
+                            aria-label={
+                              tr?.open
+                                ? `Hide translation for "${task.title}"`
+                                : `Translate "${task.title}"`
+                            }
+                            title={tr?.open ? 'Hide translation' : 'Translate'}
+                          >
+                            {tr?.loading ? (
+                              <Loader2 className="icon-spin" size={13} strokeWidth={2} />
+                            ) : (
+                              <Languages size={14} strokeWidth={1.8} />
+                            )}
+                          </button>
                           {!task.done && (
                             <button
                               type="button"

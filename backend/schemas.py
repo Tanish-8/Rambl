@@ -14,12 +14,32 @@ WhenBucket = Literal["today", "tomorrow", "later"]
 PriorityLevel = Literal["high", "normal"]
 BriefingKind = Literal["bullion", "ai-news", "topics", "tasks-only"]
 LedgerKind = Literal["sale", "expense", "udhaar_given", "udhaar_received"]
+DocumentKind = Literal["bill", "receipt", "invoice", "notice", "other"]
+FieldCertainty = Literal["clear", "unclear", "missing"]
 
 MAX_TASK_TITLE_LEN = 200
 MAX_DUE_HINT_LEN = 80
 MAX_TEXT_INPUT_LEN = 2000
+MAX_TRANSLATE_INPUT_LEN = 2000
 MAX_LEDGER_AMOUNT_INR = 100_000_000  # 10 crore cap
 DEFAULT_PROFILE_ID = "student"
+
+ALLOWED_TRANSLATE_SOURCE_CODES: frozenset[str] = frozenset(
+    {
+        "auto",
+        "bn-IN",
+        "en-IN",
+        "gu-IN",
+        "hi-IN",
+        "kn-IN",
+        "ml-IN",
+        "mr-IN",
+        "od-IN",
+        "pa-IN",
+        "ta-IN",
+        "te-IN",
+    }
+)
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 _BUSINESS_TYPE_RE = re.compile(r"^[a-z0-9-]{0,40}$")
@@ -641,6 +661,98 @@ class VoiceTasksResponse(BaseModel):
     audio_mime_type: str = "audio/wav"
     fallback_used: bool = False
     tts_warning: str | None = None
+    detected_intent: str | None = None
+    intent_label: str | None = None
+    intent_probability: float | None = None
+
+
+class TranslateRequest(BaseModel):
+    """Request body for POST /api/translate."""
+
+    text: str = Field(..., min_length=1, max_length=MAX_TRANSLATE_INPUT_LEN)
+    profile_id: str = Field(..., min_length=1, max_length=40)
+    source_language_code: str = "auto"
+
+    @field_validator("text")
+    @classmethod
+    def _clean_text(cls, value: str) -> str:
+        cleaned = " ".join(value.split()).strip()
+        if not cleaned:
+            raise ValueError("Text to translate must not be empty.")
+        return cleaned
+
+    @field_validator("profile_id")
+    @classmethod
+    def _clean_profile_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("profile_id is required.")
+        return cleaned
+
+    @field_validator("source_language_code")
+    @classmethod
+    def _clean_source_code(cls, value: str) -> str:
+        cleaned = value.strip() or "auto"
+        if cleaned not in ALLOWED_TRANSLATE_SOURCE_CODES:
+            raise ValueError("Unsupported source_language_code.")
+        return cleaned
+
+
+class TranslateResponse(BaseModel):
+    """Response body for POST /api/translate (display-first with graceful fallback)."""
+
+    original_text: str
+    translated_text: str
+    source_language_code: str
+    target_language_code: str
+    model_used: str = "mayura:v1"
+    cached: bool = False
+    fallback_used: bool = False
+    script_guard_passed: bool = True
+    warning: str | None = None
+
+
+class DocumentExtractedFields(BaseModel):
+    """Structured fields extracted from a bill, receipt, or notice via Document AI."""
+
+    vendor: str | None = None
+    document_kind: DocumentKind = "bill"
+    amount_inr: int | None = None
+    amount_status: FieldCertainty = "missing"
+    document_date: str | None = None
+    due_date: str | None = None
+    summary: str = ""
+    confidence_note: str | None = None
+
+
+class DocumentProposalResponse(BaseModel):
+    """Unconfirmed proposal returned by POST /api/document-extract (nothing saved yet)."""
+
+    proposal_id: str
+    profile_id: str
+    filename: str
+    extracted: DocumentExtractedFields
+    proposed_ledger: ExtractedLedgerEntry | None = None
+    proposed_tasks: list[ExtractedTask] = Field(default_factory=list)
+    unclear_amount: bool = False
+    warning: str | None = None
+
+
+class DocumentConfirmRequest(BaseModel):
+    """Request body for POST /api/document-extract/confirm."""
+
+    proposal_id: str = Field(..., min_length=1, max_length=120)
+    save_ledger: bool = True
+    save_tasks: bool = True
+    ledger_kind: LedgerKind | None = None
+
+
+class DocumentConfirmResponse(BaseModel):
+    """Response body for POST /api/document-extract/confirm after persisting."""
+
+    profile_id: str
+    tasks: list[TaskOut] = Field(default_factory=list)
+    ledger_entries: list[LedgerEntryOut] = Field(default_factory=list)
 
 
 class DigestRequest(BaseModel):

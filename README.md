@@ -6,7 +6,7 @@ Rambl is a single-page, voice-first task capture, khata ledger, and morning brie
 
 ## Stack
 
-- **Backend:** FastAPI + Python + official `sarvamai` async SDK (`saaras:v4` codemix STT, `sarvam-105b-conversations` extraction/setup/digest/briefing, chunked Bulbul TTS with `bulbul:v4-flash` fallback) + `httpx` allowlisted live data fetchers (IBJA bullion via India API with GoldPrice.earth fallback, Hacker News Algolia) + stdlib `sqlite3` (parameterized queries only) + `slowapi` rate limiting.
+- **Backend:** FastAPI + Python + official `sarvamai` async SDK (`saaras:v4` codemix STT, `sarvam-105b-conversations` extraction/setup/digest/briefing, `sarvam-prism` Decisions intent routing, `mayura:v1` display translation with SQLite cache, Document AI `doc_ai.extract` bill/notice scanning, and chunked Bulbul TTS with `bulbul:v4-flash` fallback) + `httpx` allowlisted live data fetchers (IBJA bullion via India API with GoldPrice.earth fallback, Hacker News Algolia) + stdlib `sqlite3` (parameterized queries only) + `slowapi` rate limiting.
 - **Frontend:** React + TypeScript + Vite (`strictPort: true` on `5173`) + `lucide-react` + `motion` (respecting `prefers-reduced-motion`).
 
 ## Setup
@@ -24,6 +24,7 @@ Required / optional variables in `backend/.env`:
 - `SARVAM_API_KEY` (required) — your Sarvam AI subscription key.
 - `SARVAM_TTS_MODEL` (optional) — leave blank to default to `bulbul:v4-flash`.
 - `SARVAM_TTS_SPEAKER` (optional) — leave blank to use `kavitha_te_conversation` on `bulbul:v4-flash` (`te-IN`).
+- `RAMBL_ENABLE_TRANSLATE`, `RAMBL_ENABLE_DOC_AI`, `RAMBL_ENABLE_PRISM` (optional, default `true`) — feature flags for Mayura Translate, Document AI bill/notice scanning, and Sarvam Prism intent routing, each with graceful fallback.
 
 Never place API keys or backend env vars in `frontend/`.
 
@@ -65,6 +66,9 @@ Open `http://localhost:5173`.
 - **Admin view (header link):** Create or customize any space (business, student, or family) by **speaking** (with reviewable proposal & diff before saving) or using the manual form fallback.
 - **Language customization per space:** Choose `te-en`, `hi-en`, `hi`, `en`, `ta-en`, `kn-en`, `mr-en`, or `bn-en` with `native` or `roman` script, or switch by voice (e.g. *"naaku Hinglish lo cheppu"*).
 - **Voice Khata (business spaces):** Dictate sales, expenses, and udhaar alongside tasks in one rambl, view today's totals and per-party balances, copy polite dues reminder drafts in the space language, and hear khata totals inside your Morning Briefing.
+- **Language bridge (Mayura Translate):** Click **Translate** on any briefing card or task card to view original + space-language translation, cached in SQLite.
+- **Paper to Khata / Task (Document AI):** Upload a PDF, PNG, JPEG, or TIFF bill/receipt/notice (up to 5 MB) in Business or Family spaces to review extracted vendor, amount, dates, and confidence/unclear markers before confirming. Unclear amounts propose a clarify task instead of guessing a ledger row.
+- **Fast Intent Routing (Sarvam Prism):** Classifies each rambl (`task`, `reminder`, `khata`, `khata + task`, `setup change`) before extraction and falls back smoothly to the single extraction path when uncertain or unavailable.
 
 ## Testing & Quality Checks
 

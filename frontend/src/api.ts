@@ -2,6 +2,8 @@ import type {
   BriefingResponse,
   DeleteResponse,
   DigestResponse,
+  DocumentConfirmResponse,
+  DocumentProposalResponse,
   DuesReminderDraftResponse,
   LedgerEntry,
   LedgerKind,
@@ -14,6 +16,7 @@ import type {
   ProfileUpdateInput,
   Task,
   TaskListResponse,
+  TranslateResponse,
   VoiceTasksResponse,
 } from './types'
 
@@ -264,6 +267,59 @@ export async function fetchBriefing(profileId: string): Promise<BriefingResponse
     body: JSON.stringify({ profile_id: profileId }),
   })
   return parseResponse<BriefingResponse>(response)
+}
+
+export async function translateText(
+  text: string,
+  profileId: string,
+  sourceLanguageCode = 'auto',
+): Promise<TranslateResponse> {
+  const response = await fetch(`${API_BASE}/api/translate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      text,
+      profile_id: profileId,
+      source_language_code: sourceLanguageCode,
+    }),
+  })
+  return parseResponse<TranslateResponse>(response)
+}
+
+export async function uploadDocumentExtract(
+  file: File,
+  profileId: string,
+): Promise<DocumentProposalResponse> {
+  const formData = new FormData()
+  formData.append('file', file, file.name)
+  formData.append('profile_id', profileId)
+
+  const response = await fetch(`${API_BASE}/api/document-extract`, {
+    method: 'POST',
+    body: formData,
+  })
+  return parseResponse<DocumentProposalResponse>(response)
+}
+
+export async function confirmDocumentExtract(
+  proposalId: string,
+  options?: {
+    save_ledger?: boolean
+    save_tasks?: boolean
+    ledger_kind?: LedgerKind
+  },
+): Promise<DocumentConfirmResponse> {
+  const response = await fetch(`${API_BASE}/api/document-extract/confirm`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      proposal_id: proposalId,
+      save_ledger: options?.save_ledger ?? true,
+      save_tasks: options?.save_tasks ?? true,
+      ...(options?.ledger_kind ? { ledger_kind: options.ledger_kind } : {}),
+    }),
+  })
+  return parseResponse<DocumentConfirmResponse>(response)
 }
 
 export function base64ToAudioUrl(base64Audio: string, mimeType = 'audio/wav'): string {
