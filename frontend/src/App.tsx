@@ -63,9 +63,13 @@ import { KhataPanel } from './components/KhataPanel'
 import { TaskBoard } from './components/TaskBoard'
 
 const AdminPanel = lazy(() => import('./components/AdminPanel'))
+const DemoPage = lazy(() => import('./components/DemoPage'))
 const FamilyJoinPage = lazy(() => import('./components/FamilyJoinPage'))
+const HowItWorksPage = lazy(() => import('./components/HowItWorksPage'))
 const LandingPage = lazy(() => import('./components/LandingPage'))
+const LanguagesPage = lazy(() => import('./components/LanguagesPage'))
 const OnboardingFlow = lazy(() => import('./components/OnboardingFlow'))
+const PrivacyPage = lazy(() => import('./components/PrivacyPage'))
 import { type RecordedClip, useAudioRecorder } from './hooks/useAudioRecorder'
 import { useFamilyNotifications } from './hooks/useFamilyNotifications'
 import { useReminderNotifications } from './hooks/useReminderNotifications'
@@ -92,6 +96,11 @@ import type {
 } from './types'
 import { FAMILY_ROLE_LABELS } from './utils/family'
 import { formatLanguageLabel } from './utils/languages'
+import {
+  type MarketingPage,
+  readMarketingPageFromHash,
+  writeMarketingPageHash,
+} from './utils/marketingNav'
 
 const ACTIVE_PROFILE_STORAGE = 'rambl.activeProfileId'
 const FAMILY_MEMBER_STORAGE = 'rambl.familyMemberId'
@@ -220,9 +229,31 @@ export default function App() {
   const [profiles, setProfiles] = useState<Profile[]>([])
   const [activeProfileId, setActiveProfileId] = useState<string | null>(null)
   const [showAdmin, setShowAdmin] = useState(false)
+  const [marketingPage, setMarketingPage] = useState<MarketingPage>(() =>
+    readMarketingPageFromHash(),
+  )
   const [showOnboarding, setShowOnboarding] = useState(false)
   const [onboardingInitLang, setOnboardingInitLang] = useState<LanguageMix>('te-en')
   const [onboardingInitStep, setOnboardingInitStep] = useState<1 | 2>(1)
+
+  const navigateMarketingPage = useCallback((page: MarketingPage) => {
+    setShowOnboarding(false)
+    setMarketingPage(page)
+    writeMarketingPageHash(page)
+  }, [])
+
+  useEffect(() => {
+    function syncFromLocation() {
+      setMarketingPage(readMarketingPageFromHash())
+      setShowOnboarding(false)
+    }
+    window.addEventListener('hashchange', syncFromLocation)
+    window.addEventListener('popstate', syncFromLocation)
+    return () => {
+      window.removeEventListener('hashchange', syncFromLocation)
+      window.removeEventListener('popstate', syncFromLocation)
+    }
+  }, [])
   const [demoMode, setDemoMode] = useState(false)
   const [spaceReloadToken, setSpaceReloadToken] = useState(0)
 
@@ -1437,8 +1468,20 @@ export default function App() {
     )
   }
 
-  // New visitor (no active locked space) sees Landing first -> Onboarding on Get started / Try voice
+  // New visitor (no active locked space) sees Landing / Marketing pages -> Onboarding on Get started / Try voice
   if (!activeProfile && !showAdmin) {
+    const startOnboarding = (lang?: LanguageMix, stepOverride?: 1 | 2) => {
+      if (lang) {
+        setOnboardingInitLang(lang)
+        setOnboardingInitStep(stepOverride ?? 2)
+      } else {
+        setOnboardingInitLang('te-en')
+        setOnboardingInitStep(stepOverride ?? 1)
+      }
+      setShowOnboarding(true)
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+    }
+
     return (
       <MotionConfig reducedMotion="user">
         <Suspense
@@ -1451,27 +1494,7 @@ export default function App() {
             </div>
           }
         >
-          {!showOnboarding ? (
-            <LandingPage
-              existingCount={profiles.length}
-              onGetStarted={(lang) => {
-                if (lang) {
-                  setOnboardingInitLang(lang)
-                  setOnboardingInitStep(2)
-                } else {
-                  setOnboardingInitLang('te-en')
-                  setOnboardingInitStep(1)
-                }
-                setShowOnboarding(true)
-              }}
-              onTryVoice={() => {
-                setOnboardingInitLang('te-en')
-                setOnboardingInitStep(2)
-                setShowOnboarding(true)
-              }}
-              onOpenAdmin={() => setShowAdmin(true)}
-            />
-          ) : (
+          {showOnboarding ? (
             <OnboardingFlow
               key={`${onboardingInitLang}-${onboardingInitStep}`}
               existingCount={profiles.length}
@@ -1484,6 +1507,8 @@ export default function App() {
               onStopAudio={stopAudio}
               onComplete={(created) => {
                 setShowOnboarding(false)
+                setMarketingPage('home')
+                writeMarketingPageHash('home')
                 handleOnboardingComplete(created)
               }}
               onOpenAdmin={() => setShowAdmin(true)}
@@ -1491,6 +1516,43 @@ export default function App() {
                 stopAudio()
                 setShowOnboarding(false)
               }}
+            />
+          ) : marketingPage === 'how-it-works' ? (
+            <HowItWorksPage
+              existingCount={profiles.length}
+              onNavigate={navigateMarketingPage}
+              onGetStarted={() => startOnboarding()}
+              onOpenAdmin={() => setShowAdmin(true)}
+            />
+          ) : marketingPage === 'languages' ? (
+            <LanguagesPage
+              existingCount={profiles.length}
+              onNavigate={navigateMarketingPage}
+              onSelectLanguage={(lang) => startOnboarding(lang, 2)}
+              onGetStarted={() => startOnboarding()}
+              onOpenAdmin={() => setShowAdmin(true)}
+            />
+          ) : marketingPage === 'privacy' ? (
+            <PrivacyPage
+              existingCount={profiles.length}
+              onNavigate={navigateMarketingPage}
+              onGetStarted={() => startOnboarding()}
+              onOpenAdmin={() => setShowAdmin(true)}
+            />
+          ) : marketingPage === 'demo' ? (
+            <DemoPage
+              existingCount={profiles.length}
+              onNavigate={navigateMarketingPage}
+              onGetStarted={() => startOnboarding()}
+              onOpenAdmin={() => setShowAdmin(true)}
+            />
+          ) : (
+            <LandingPage
+              existingCount={profiles.length}
+              onNavigate={navigateMarketingPage}
+              onGetStarted={(lang) => startOnboarding(lang)}
+              onTryVoice={() => startOnboarding('te-en', 2)}
+              onOpenAdmin={() => setShowAdmin(true)}
             />
           )}
         </Suspense>

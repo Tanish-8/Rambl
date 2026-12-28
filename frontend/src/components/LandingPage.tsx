@@ -6,7 +6,6 @@ import {
   Mic,
   ReceiptText,
   ShieldCheck,
-  SlidersHorizontal,
   Sparkles,
   Sun,
   Users,
@@ -14,9 +13,12 @@ import {
 import { motion } from 'motion/react'
 import type { LanguageMix } from '../types'
 import { LANGUAGE_OPTIONS } from '../utils/languages'
+import type { MarketingPage } from '../utils/marketingNav'
+import { MarketingChrome } from './MarketingChrome'
 
 interface LandingPageProps {
   existingCount: number
+  onNavigate: (page: MarketingPage) => void
   onGetStarted: (initialLang?: LanguageMix) => void
   onTryVoice: () => void
   onOpenAdmin: () => void
@@ -47,45 +49,20 @@ const HOW_IT_WORKS = [
 
 export default function LandingPage({
   existingCount,
+  onNavigate,
   onGetStarted,
   onTryVoice,
   onOpenAdmin,
 }: LandingPageProps) {
   return (
-    <div className="landing-shell">
-      <header className="landing-header">
-        <div className="brand-block">
-          <div className="brand-row">
-            <span className="brand-mark" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-              <span />
-            </span>
-            <span className="brand-name">Rambl</span>
-          </div>
-        </div>
-
-        <div className="landing-header-actions">
-          {existingCount > 0 && (
-            <button type="button" className="subtle-action-button" onClick={onOpenAdmin}>
-              <SlidersHorizontal size={14} strokeWidth={2} />
-              <span>Admin</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="briefing-button"
-            onClick={() => onGetStarted()}
-          >
-            <span>Get started</span>
-            <ArrowRight size={14} strokeWidth={2.2} />
-          </button>
-        </div>
-      </header>
-
-      <main className="landing-main">
-        {/* Hero with subtle lavender wash + interactive orb stage */}
+    <MarketingChrome
+      currentPage="home"
+      existingCount={existingCount}
+      onNavigate={onNavigate}
+      onGetStarted={() => onGetStarted()}
+      onOpenAdmin={onOpenAdmin}
+    >
+      {/* Hero with subtle lavender wash + interactive orb stage */}
         <section className="landing-hero" aria-label="Introduction">
           <div className="landing-hero-copy">
             <span className="eyebrow-tag">Voice-first daily agent · 11 Indian languages</span>
@@ -271,7 +248,6 @@ export default function LandingPage({
             </div>
           </div>
         </section>
-      </main>
-    </div>
+    </MarketingChrome>
   )
 }
