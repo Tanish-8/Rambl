@@ -303,13 +303,6 @@ a:focus-visible {
   gap: 12px;
 }
 
-.onboarding-step-label {
-  font-family: var(--font-mono);
-  font-size: 0.78rem;
-  font-weight: 500;
-  color: var(--ink-muted);
-}
-
 .onboarding-main {
   flex: 1;
   display: flex;
