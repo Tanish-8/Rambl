@@ -14,6 +14,7 @@ from backend import db
 from backend.data_fetchers import BriefingDataFetcher, FetchResult
 from backend.languages import (
     check_script_compliance,
+    get_language_spec,
     get_llm_language_instruction,
     user_input_has_hindi,
 )
@@ -468,7 +469,7 @@ def build_briefing_facts(
     overdue_tasks = [t for t in open_tasks if t.overdue]
     today_tasks = [t for t in open_tasks if t.when == "today" and not t.overdue]
     allow_user_devanagari = user_input_has_hindi([t.title for t in open_tasks])
-    lang = profile.language_mix
+    lang = get_language_spec(profile.language_mix).language_mix
     script = profile.script
 
     facts_lines: list[str] = [f"Space: {profile.name} ({profile.kind})."]

@@ -9,7 +9,20 @@ from typing import Literal
 
 from backend.config import DEFAULT_FLASH_TELUGU_SPEAKER
 
-LanguageMix = Literal["te-en", "hi-en", "hi", "en", "ta-en", "kn-en", "mr-en", "bn-en"]
+LanguageMix = Literal[
+    "te-en",
+    "hi-en",
+    "hi",
+    "en",
+    "ta-en",
+    "kn-en",
+    "mr-en",
+    "bn-en",
+    "gu-en",
+    "pa-en",
+    "ml-en",
+    "od-en",
+]
 ScriptMode = Literal["native", "roman"]
 ProfileKind = Literal["business", "student", "family"]
 
@@ -22,14 +35,49 @@ VALID_LANGUAGE_MIXES: tuple[str, ...] = (
     "kn-en",
     "mr-en",
     "bn-en",
+    "gu-en",
+    "pa-en",
+    "ml-en",
+    "od-en",
 )
 VALID_SCRIPTS: tuple[str, ...] = ("native", "roman")
 
 _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
-_TELUGU_RE = re.compile(r"[\u0C00-\u0C7F]")
-_TAMIL_RE = re.compile(r"[\u0B80-\u0BFF]")
-_KANNADA_RE = re.compile(r"[\u0C80-\u0CFF]")
 _BENGALI_RE = re.compile(r"[\u0980-\u09FF]")
+_GURMUKHI_RE = re.compile(r"[\u0A00-\u0A7F]")
+_GUJARATI_RE = re.compile(r"[\u0A80-\u0AFF]")
+_ODIA_RE = re.compile(r"[\u0B00-\u0B7F]")
+_TAMIL_RE = re.compile(r"[\u0B80-\u0BFF]")
+_TELUGU_RE = re.compile(r"[\u0C00-\u0C7F]")
+_KANNADA_RE = re.compile(r"[\u0C80-\u0CFF]")
+_MALAYALAM_RE = re.compile(r"[\u0D00-\u0D7F]")
+
+_SCRIPT_REGEXES: dict[str, re.Pattern[str]] = {
+    "devanagari": _DEVANAGARI_RE,
+    "bengali": _BENGALI_RE,
+    "gurmukhi": _GURMUKHI_RE,
+    "gujarati": _GUJARATI_RE,
+    "odia": _ODIA_RE,
+    "tamil": _TAMIL_RE,
+    "telugu": _TELUGU_RE,
+    "kannada": _KANNADA_RE,
+    "malayalam": _MALAYALAM_RE,
+}
+
+_ALLOWED_NATIVE_SCRIPT: dict[str, str | None] = {
+    "te-en": "telugu",
+    "hi-en": "devanagari",
+    "hi": "devanagari",
+    "en": None,
+    "ta-en": "tamil",
+    "kn-en": "kannada",
+    "mr-en": "devanagari",
+    "bn-en": "bengali",
+    "gu-en": "gujarati",
+    "pa-en": "gurmukhi",
+    "ml-en": "malayalam",
+    "od-en": "odia",
+}
 
 
 @dataclass(frozen=True)
@@ -143,16 +191,72 @@ LANGUAGE_SPECS: dict[str, LanguageSpec] = {
     ),
     "bn-en": LanguageSpec(
         language_mix="bn-en",
-        label="Bengali + English",
+        label="Bengali + English (বাংলা)",
         tts_language_code="bn-IN",
         flash_default_speaker=None,
         native_instruction=(
-            "Write in natural Bengali-English code-mix using Bengali script and English words. "
-            "NEVER output Devanagari or Telugu script."
+            "Write in natural Bengali-English code-mix using Bengali script (বাংলা) and "
+            "English words. NEVER output Devanagari or other Indic scripts."
         ),
         roman_instruction=(
             "Write in natural Romanized Bengali-English using ONLY Latin letters. "
-            "NEVER output Bengali, Devanagari, or Telugu script."
+            "NEVER output Bengali, Devanagari, or other Indic scripts."
+        ),
+    ),
+    "gu-en": LanguageSpec(
+        language_mix="gu-en",
+        label="Gujarati + English (ગુજરાતી)",
+        tts_language_code="gu-IN",
+        flash_default_speaker=None,
+        native_instruction=(
+            "Write in warm, natural Gujarati-English code-mix using Gujarati script (ગુજરાતી) "
+            "and English words. NEVER output Devanagari, Telugu, or other Indic scripts."
+        ),
+        roman_instruction=(
+            "Write in natural Romanized Gujarati-English using ONLY Latin letters. "
+            "NEVER output Gujarati, Devanagari, or other Indic scripts."
+        ),
+    ),
+    "pa-en": LanguageSpec(
+        language_mix="pa-en",
+        label="Punjabi + English (ਪੰਜਾਬੀ)",
+        tts_language_code="pa-IN",
+        flash_default_speaker=None,
+        native_instruction=(
+            "Write in warm, natural Punjabi-English code-mix using Gurmukhi script (ਪੰਜਾਬੀ) "
+            "and English words. NEVER output Devanagari, Telugu, or other Indic scripts."
+        ),
+        roman_instruction=(
+            "Write in natural Romanized Punjabi-English using ONLY Latin letters. "
+            "NEVER output Gurmukhi, Devanagari, or other Indic scripts."
+        ),
+    ),
+    "ml-en": LanguageSpec(
+        language_mix="ml-en",
+        label="Malayalam + English (മലയാളം)",
+        tts_language_code="ml-IN",
+        flash_default_speaker=None,
+        native_instruction=(
+            "Write in warm, natural Malayalam-English code-mix using Malayalam script (മലയാളം) "
+            "and English words. NEVER output Devanagari, Telugu, Tamil, or other Indic scripts."
+        ),
+        roman_instruction=(
+            "Write in natural Romanized Malayalam-English using ONLY Latin letters. "
+            "NEVER output Malayalam, Devanagari, or other Indic scripts."
+        ),
+    ),
+    "od-en": LanguageSpec(
+        language_mix="od-en",
+        label="Odia + English (ଓଡ଼ିଆ)",
+        tts_language_code="od-IN",
+        flash_default_speaker=None,
+        native_instruction=(
+            "Write in warm, natural Odia-English code-mix using Odia script (ଓଡ଼ିଆ) "
+            "and English words. NEVER output Devanagari, Bengali, Telugu, or other Indic scripts."
+        ),
+        roman_instruction=(
+            "Write in natural Romanized Odia-English using ONLY Latin letters. "
+            "NEVER output Odia, Devanagari, or other Indic scripts."
         ),
     ),
 }
@@ -279,56 +383,26 @@ def check_script_compliance(
     *,
     allow_user_devanagari: bool = False,
 ) -> tuple[bool, str]:
-    """Validate that generated text obeys the space's language_mix and script rules."""
-    has_dev = contains_devanagari(text)
-    has_te = contains_telugu(text)
+    """Validate that generated text obeys the space's language_mix and script rules.
 
-    if language_mix == "te-en":
-        if script == "roman":
-            if has_dev or has_te:
-                return False, "non_latin_in_roman_te_en"
-            return True, "ok"
-        if has_dev and not allow_user_devanagari:
-            return False, "devanagari_in_te_en"
+    Unknown language mixes fall back cleanly to te-en rules.
+    """
+    resolved_mix = get_language_spec(language_mix).language_mix
+
+    if script == "roman" or resolved_mix == "en":
+        for script_name, pattern in _SCRIPT_REGEXES.items():
+            if pattern.search(text):
+                return False, f"indic_script_{script_name}_in_{resolved_mix}_{script}"
         return True, "ok"
 
-    if language_mix in ("hi-en", "hi"):
-        if script == "roman":
-            if has_dev or has_te:
-                return False, "indic_script_in_roman_hi"
-            return True, "ok"
-        if has_te:
-            return False, "telugu_in_hi"
-        return True, "ok"
-
-    if language_mix == "en":
-        if has_dev or has_te:
-            return False, "indic_script_in_en"
-        return True, "ok"
-
-    if language_mix in ("ta-en", "kn-en", "bn-en"):
-        if script == "roman":
-            if (
-                has_dev
-                or has_te
-                or _TAMIL_RE.search(text)
-                or _KANNADA_RE.search(text)
-                or _BENGALI_RE.search(text)
-            ):
-                return False, "indic_script_in_roman"
-            return True, "ok"
-        if has_dev or has_te:
-            return False, f"wrong_script_in_{language_mix}"
-        return True, "ok"
-
-    if language_mix == "mr-en":
-        if script == "roman":
-            if has_dev or has_te:
-                return False, "indic_script_in_roman_mr"
-            return True, "ok"
-        if has_te:
-            return False, "telugu_in_mr"
-        return True, "ok"
+    allowed_script = _ALLOWED_NATIVE_SCRIPT.get(resolved_mix, "telugu")
+    for script_name, pattern in _SCRIPT_REGEXES.items():
+        if script_name == allowed_script:
+            continue
+        if resolved_mix == "te-en" and script_name == "devanagari" and allow_user_devanagari:
+            continue
+        if pattern.search(text):
+            return False, f"wrong_script_{script_name}_in_{resolved_mix}"
 
     return True, "ok"
 
@@ -392,6 +466,43 @@ _LANG_SWITCH_PATTERNS: tuple[tuple[re.Pattern[str], LanguageMix, ScriptMode], ..
     (
         re.compile(r"\b(bengali\s+lo|in\s+bengali|switch\s+to\s+bengali)\b", re.IGNORECASE),
         "bn-en",
+        "native",
+    ),
+    (
+        re.compile(
+            r"\b(gujarati\s+lo|gujarati\s+maa?|gujarati\s+mein|gujarati\s+bol|"
+            r"in\s+gujarati|switch\s+to\s+gujarati|speak\s+gujarati)\b|ગુજરાતી",
+            re.IGNORECASE,
+        ),
+        "gu-en",
+        "native",
+    ),
+    (
+        re.compile(
+            r"\b(punjabi\s+lo|punjabi\s+ch|punjabi\s+[vw]ich|punjabi\s+mein|"
+            r"in\s+punjabi|switch\s+to\s+punjabi|speak\s+punjabi)\b|ਪੰਜਾਬੀ",
+            re.IGNORECASE,
+        ),
+        "pa-en",
+        "native",
+    ),
+    (
+        re.compile(
+            r"\b(malayalam\s+lo|malayalathil|malayalamil|malayalam\s+mein|"
+            r"in\s+malayalam|switch\s+to\s+malayalam|speak\s+malayalam)\b|മലയാളം|മലയാളത്തിൽ",
+            re.IGNORECASE,
+        ),
+        "ml-en",
+        "native",
+    ),
+    (
+        re.compile(
+            r"\b(odia\s+lo|odia\s*re|oriya\s+lo|oriya\s*re|odia\s+mein|oriya\s+mein|"
+            r"in\s+odia|in\s+oriya|switch\s+to\s+odia|switch\s+to\s+oriya|"
+            r"speak\s+odia|speak\s+oriya)\b|ଓଡ଼ିଆ",
+            re.IGNORECASE,
+        ),
+        "od-en",
         "native",
     ),
 )

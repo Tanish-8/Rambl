@@ -45,7 +45,8 @@ _SETUP_CREATE_PROMPT = (
     '"owner_name": string, "business_name": string, '
     '"business_type": string (lowercase slug like jewellery, kirana, egg-wholesale, '
     "pharmacy, custom, or empty), "
-    '"language_mix": "te-en"|"hi-en"|"hi"|"en"|"ta-en"|"kn-en"|"mr-en"|"bn-en", '
+    '"language_mix": "te-en"|"hi-en"|"hi"|"en"|"ta-en"|"kn-en"|"mr-en"|"bn-en"|'
+    '"gu-en"|"pa-en"|"ml-en"|"od-en", '
     '"script": "native"|"roman", '
     '"briefing_topics": [string], "vocabulary": [string], "watch_items": [string], '
     '"briefing_time": "HH:MM"|null}\n'
@@ -63,7 +64,8 @@ _SETUP_UPDATE_PROMPT = (
     "as a strict JSON object.\n"
     'Allowed keys: "name", "kind" ("business"|"student"|"family"), "owner_name", '
     '"business_name", "business_type", '
-    '"language_mix" ("te-en"|"hi-en"|"hi"|"en"|"ta-en"|"kn-en"|"mr-en"|"bn-en"), '
+    '"language_mix" ("te-en"|"hi-en"|"hi"|"en"|"ta-en"|"kn-en"|"mr-en"|"bn-en"|'
+    '"gu-en"|"pa-en"|"ml-en"|"od-en"), '
     '"script" ("native"|"roman"), "briefing_topics" ([string]), "vocabulary" ([string]), '
     '"watch_items" ([string]), "briefing_time" ("HH:MM"|null).\n'
     "Security & accuracy rules:\n"
@@ -413,7 +415,7 @@ async def build_profile_setup_proposal(
     audio_b64: str | None = None
     tts_warning: str | None = None
     try:
-        audio_b64 = await pipeline.synthesize_speech(
+        audio_b64 = await pipeline.synthesize_speech_with_fallback(
             confirmation_text,
             language_code=proposed.tts_language_code,
             speaker_override=proposed.tts_speaker,

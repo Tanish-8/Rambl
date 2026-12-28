@@ -32,6 +32,7 @@ import type {
   ProfileSetupProposalResponse,
   ScriptMode,
 } from '../types'
+import { LANGUAGE_OPTIONS } from '../utils/languages'
 
 interface OnboardingFlowProps {
   existingCount: number
@@ -71,17 +72,6 @@ const KIND_OPTIONS: ReadonlyArray<{
     promptTitle: 'Tell Rambl about your home space',
     example: 'e.g. Family space for monthly bills, groceries, and errands in Telugu-English',
   },
-]
-
-const LANGUAGE_OPTIONS: ReadonlyArray<{ value: LanguageMix; label: string }> = [
-  { value: 'te-en', label: 'Telugu + English' },
-  { value: 'hi-en', label: 'Hinglish (Hindi + English)' },
-  { value: 'hi', label: 'Hindi' },
-  { value: 'en', label: 'English' },
-  { value: 'ta-en', label: 'Tamil + English' },
-  { value: 'kn-en', label: 'Kannada + English' },
-  { value: 'mr-en', label: 'Marathi + English' },
-  { value: 'bn-en', label: 'Bengali + English' },
 ]
 
 function KindIcon({ kind }: { kind: ProfileKind }) {

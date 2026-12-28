@@ -2,7 +2,7 @@
 
 **Just rambl. We'll sort it.**
 
-Rambl is a single-page, voice-first task capture, khata ledger, and morning briefing MVP built for multilingual Indian code-mixing (Telugu, Hindi, English, Tamil, Kannada, Marathi, and Bengali). Speak naturally for up to 25 seconds, see your raw code-mixed transcript, manage multiple customizable spaces (business, student, family), track business sales/expenses/udhaar by voice, and listen to chunked spoken briefings and digests in each space's configured language and script.
+Rambl is a single-page, voice-first task capture, khata ledger, and morning briefing MVP built for multilingual Indian code-mixing across all 11 Sarvam TTS/Translate languages (Telugu, Hindi, English, Tamil, Kannada, Marathi, Bengali, Gujarati, Punjabi, Malayalam, and Odia). Speak naturally for up to 25 seconds, see your raw code-mixed transcript, manage multiple customizable spaces (business, student, family), track business sales/expenses/udhaar by voice, and listen to chunked spoken briefings and digests in each space's configured language and script.
 
 ## Stack
 
@@ -64,7 +64,7 @@ Open `http://localhost:5173`.
 
 - **Seeded spaces:** **B.Tech Student** (`student`, AI news briefing) and **Jewellery Business** (`jewellery`, IBJA bullion briefing + Khata).
 - **Admin view (header link):** Create or customize any space (business, student, or family) by **speaking** (with reviewable proposal & diff before saving) or using the manual form fallback.
-- **Language customization per space:** Choose `te-en`, `hi-en`, `hi`, `en`, `ta-en`, `kn-en`, `mr-en`, or `bn-en` with `native` or `roman` script, or switch by voice (e.g. *"naaku Hinglish lo cheppu"*).
+- **Language customization per space (all 11 Sarvam codes):** Choose `te-en` (`te-IN`), `hi-en` / `hi` (`hi-IN`), `en` (`en-IN`), `ta-en` (`ta-IN`), `kn-en` (`kn-IN`), `mr-en` (`mr-IN`), `bn-en` (`bn-IN`), `gu-en` (`gu-IN`), `pa-en` (`pa-IN`), `ml-en` (`ml-IN`), or `od-en` (`od-IN`) with `native` or `roman` script, or switch by voice (e.g. *"naaku Hinglish lo cheppu"*, *"Gujarati ma bol"*, *"Malayalam lo"*, *"Punjabi vich"*, *"Odia re"*).
 - **Voice Khata (business spaces):** Dictate sales, expenses, and udhaar alongside tasks in one rambl, view today's totals and per-party balances, copy polite dues reminder drafts in the space language, and hear khata totals inside your Morning Briefing.
 - **Language bridge (Mayura Translate):** Click **Translate** on any briefing card or task card to view original + space-language translation, cached in SQLite.
 - **Paper to Khata / Task (Document AI):** Upload a PDF, PNG, JPEG, or TIFF bill/receipt/notice (up to 5 MB) in Business or Family spaces to review extracted vendor, amount, dates, and confidence/unclear markers before confirming. Unclear amounts propose a clarify task instead of guessing a ledger row.

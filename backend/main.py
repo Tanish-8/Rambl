@@ -624,13 +624,17 @@ def create_app(
         audio_b64: str | None = None
         tts_warning: str | None = None
         try:
-            audio_b64 = await app_pipeline.synthesize_speech(
+            audio_b64 = await app_pipeline.synthesize_speech_with_fallback(
                 confirmation_text,
                 language_code=profile.tts_language_code,
                 speaker_override=profile.tts_speaker,
             )
         except (SarvamUpstreamError, SarvamConfigError):
-            logger.warning("confirmation_tts_skipped tts_model: %s", app_settings.tts_model_kind)
+            logger.warning(
+                "confirmation_tts_skipped tts_model: %s language_code=%s",
+                app_settings.tts_model_kind,
+                profile.tts_language_code,
+            )
             tts_warning = "Saved, but spoken confirmation is temporarily unavailable."
 
         return VoiceTasksResponse(
@@ -693,13 +697,17 @@ def create_app(
         audio_b64: str | None = None
         tts_warning: str | None = None
         try:
-            audio_b64 = await app_pipeline.synthesize_speech(
+            audio_b64 = await app_pipeline.synthesize_speech_with_fallback(
                 confirmation_text,
                 language_code=profile.tts_language_code,
                 speaker_override=profile.tts_speaker,
             )
         except (SarvamUpstreamError, SarvamConfigError):
-            logger.warning("confirmation_tts_skipped tts_model: %s", app_settings.tts_model_kind)
+            logger.warning(
+                "confirmation_tts_skipped tts_model: %s language_code=%s",
+                app_settings.tts_model_kind,
+                profile.tts_language_code,
+            )
             tts_warning = "Saved, but spoken confirmation is temporarily unavailable."
 
         return VoiceTasksResponse(

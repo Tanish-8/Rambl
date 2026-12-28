@@ -30,6 +30,8 @@ import type {
   ScriptMode,
 } from '../types'
 
+import { LANGUAGE_OPTIONS } from '../utils/languages'
+
 interface AdminPanelProps {
   profiles: Profile[]
   activeProfileId: string | null
@@ -39,17 +41,6 @@ interface AdminPanelProps {
   onPlayConfirmationAudio: (base64Audio: string, mimeType: string) => void
   onClose: () => void
 }
-
-const LANGUAGE_OPTIONS: ReadonlyArray<{ value: LanguageMix; label: string }> = [
-  { value: 'te-en', label: 'Telugu + English (te-IN)' },
-  { value: 'hi-en', label: 'Hinglish (hi-IN)' },
-  { value: 'hi', label: 'Hindi (hi-IN)' },
-  { value: 'en', label: 'English (en-IN)' },
-  { value: 'ta-en', label: 'Tamil + English (ta-IN)' },
-  { value: 'kn-en', label: 'Kannada + English (kn-IN)' },
-  { value: 'mr-en', label: 'Marathi + English (mr-IN)' },
-  { value: 'bn-en', label: 'Bengali + English (bn-IN)' },
-]
 
 function parseCsv(raw: string): string[] {
   return raw
@@ -736,7 +727,7 @@ export function AdminPanel({
               >
                 {LANGUAGE_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
-                    {opt.label}
+                    {opt.adminLabel}
                   </option>
                 ))}
               </select>

@@ -11,6 +11,10 @@ export type LanguageMix =
   | 'kn-en'
   | 'mr-en'
   | 'bn-en'
+  | 'gu-en'
+  | 'pa-en'
+  | 'ml-en'
+  | 'od-en'
 export type ScriptMode = 'native' | 'roman'
 export type LedgerKind = 'sale' | 'expense' | 'udhaar_given' | 'udhaar_received'
 

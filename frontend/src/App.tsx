@@ -42,7 +42,6 @@ import type {
   BriefingResponse,
   DocumentConfirmResponse,
   DuesReminderDraftResponse,
-  LanguageMix,
   LedgerEntry,
   LedgerKind,
   LedgerSummary,
@@ -51,6 +50,7 @@ import type {
   Task,
   VoiceTasksResponse,
 } from './types'
+import { formatLanguageLabel } from './utils/languages'
 
 const ACTIVE_PROFILE_STORAGE = 'rambl.activeProfileId'
 
@@ -66,17 +66,6 @@ const KIND_LABELS: Record<ProfileKind, string> = {
   business: 'Business',
   student: 'Student',
   family: 'Family',
-}
-
-const LANGUAGE_LABELS: Record<LanguageMix, string> = {
-  'te-en': 'Telugu + English',
-  'hi-en': 'Hinglish',
-  hi: 'Hindi',
-  en: 'English',
-  'ta-en': 'Tamil + English',
-  'kn-en': 'Kannada + English',
-  'mr-en': 'Marathi + English',
-  'bn-en': 'Bengali + English',
 }
 
 interface LastCaptureState {
@@ -763,7 +752,7 @@ export default function App() {
   const openCount = tasks.filter((t) => !t.done).length
   const visibleError = errorMessage ?? recorderError
   const languageLabel = activeProfile
-    ? `${LANGUAGE_LABELS[activeProfile.language_mix]}${activeProfile.script === 'roman' ? ' · Roman' : ''}`
+    ? `${formatLanguageLabel(activeProfile.language_mix)}${activeProfile.script === 'roman' ? ' · Roman' : ''}`
     : ''
 
   return (
