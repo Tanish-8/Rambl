@@ -22,6 +22,7 @@ import {
 } from '../api'
 import { type RecordedClip, useAudioRecorder } from '../hooks/useAudioRecorder'
 import type {
+  FamilyMember,
   LanguageMix,
   Profile,
   ProfileCreateInput,
@@ -31,13 +32,17 @@ import type {
 } from '../types'
 
 import { LANGUAGE_OPTIONS } from '../utils/languages'
+import { AdminFamilySection } from './AdminFamilySection'
 
 interface AdminPanelProps {
   profiles: Profile[]
   activeProfileId: string | null
+  currentMemberId: number | null
   onProfilesChanged: (nextProfiles: Profile[]) => void
   onMakeActive: (profileId: string) => void
   onActiveProfileDeleted: (remainingProfiles: Profile[]) => void
+  onFamilyMembersChanged: (profileId: string, members: FamilyMember[]) => void
+  onSelectDeviceMember: (profileId: string, member: FamilyMember) => void
   onPlayConfirmationAudio: (base64Audio: string, mimeType: string) => void
   onClose: () => void
 }
@@ -52,9 +57,12 @@ function parseCsv(raw: string): string[] {
 export function AdminPanel({
   profiles,
   activeProfileId,
+  currentMemberId,
   onProfilesChanged,
   onMakeActive,
   onActiveProfileDeleted,
+  onFamilyMembersChanged,
+  onSelectDeviceMember,
   onPlayConfirmationAudio,
   onClose,
 }: AdminPanelProps) {
@@ -169,7 +177,7 @@ export function AdminPanel({
       setProposal(null)
       setAdminStatus(
         confirmed.mode === 'create'
-          ? `Created space "${saved.name}". Click "Make active" below to switch into it.`
+          ? `Created space "${saved.name}". Click "Use this space on this device" below to switch into it.`
           : `Updated space "${saved.name}".`,
       )
     } catch (err) {
@@ -246,7 +254,7 @@ export function AdminPanel({
         const created = await createProfile(payload)
         onProfilesChanged([...profiles, created])
         setAdminStatus(
-          `Created space "${created.name}". Click "Make active" below to switch into it.`,
+          `Created space "${created.name}". Click "Use this space on this device" below to switch into it.`,
         )
       }
       setShowManualForm(false)
@@ -484,6 +492,17 @@ export function AdminPanel({
                   <dt>Watch items</dt>
                   <dd>{proposal.proposed.watch_items.join(', ') || '—'}</dd>
                 </div>
+                {proposal.proposed.proposed_members &&
+                  proposal.proposed.proposed_members.length > 0 && (
+                    <div>
+                      <dt>Proposed family members</dt>
+                      <dd>
+                        {proposal.proposed.proposed_members
+                          .map((m) => `${m.name} (${m.role})`)
+                          .join(', ')}
+                      </dd>
+                    </div>
+                  )}
               </dl>
             )}
 
@@ -492,7 +511,7 @@ export function AdminPanel({
         )}
       </div>
 
-      {/* Spaces List with deliberate "Make active" confirmation */}
+      {/* Spaces List with deliberate space-switch confirmation */}
       <div className="admin-card">
         <h3 className="admin-card-title">Configured spaces ({profiles.length})</h3>
         <ul className="spaces-list">
@@ -604,7 +623,7 @@ export function AdminPanel({
                             setPendingSwitchId(isConfirmingSwitch ? null : p.id)
                           }}
                         >
-                          Make active
+                          Use this space on this device
                         </button>
                       )}
                       <button
@@ -640,6 +659,17 @@ export function AdminPanel({
           })}
         </ul>
       </div>
+
+      {/* Family Members & Invite Links */}
+      <AdminFamilySection
+        familyProfiles={profiles.filter((p) => p.kind === 'family')}
+        activeProfileId={activeProfileId}
+        currentMemberId={currentMemberId}
+        onMembersUpdated={onFamilyMembersChanged}
+        onSelectDeviceMember={onSelectDeviceMember}
+        onError={(msg) => setAdminError(msg)}
+        onStatus={(msg) => setAdminStatus(msg)}
+      />
 
       {/* Manual Create / Edit Form Fallback */}
       {showManualForm && (

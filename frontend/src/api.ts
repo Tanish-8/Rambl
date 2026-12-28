@@ -5,15 +5,27 @@ import type {
   DocumentConfirmResponse,
   DocumentProposalResponse,
   DuesReminderDraftResponse,
+  FamilyInviteCreateResponse,
+  FamilyInviteJoinResponse,
+  FamilyInviteLookupResponse,
+  FamilyInviteStatusResponse,
+  FamilyMember,
+  FamilyMemberListResponse,
+  FamilyRole,
+  GroceryItem,
+  GroceryListResponse,
+  LanguageMix,
   LedgerEntry,
   LedgerKind,
   LedgerListResponse,
+  MemberNotificationListResponse,
   Profile,
   ProfileCreateInput,
   ProfileListResponse,
   ProfileSetupConfirmResponse,
   ProfileSetupProposalResponse,
   ProfileUpdateInput,
+  RecurrenceType,
   Task,
   TaskListResponse,
   TranslateResponse,
@@ -154,11 +166,19 @@ export async function uploadVoiceTasks(
   filename: string,
   mimeType: string,
   profileId: string,
+  actorMemberId?: number | null,
+  confirmAssignments = false,
 ): Promise<VoiceTasksResponse> {
   const formData = new FormData()
   const typedFile = new File([blob], filename, { type: mimeType })
   formData.append('file', typedFile, filename)
   formData.append('profile_id', profileId)
+  if (actorMemberId != null) {
+    formData.append('actor_member_id', String(actorMemberId))
+  }
+  if (confirmAssignments) {
+    formData.append('confirm_assignments', 'true')
+  }
 
   const response = await fetch(`${API_BASE}/api/voice-tasks`, {
     method: 'POST',
@@ -170,18 +190,80 @@ export async function uploadVoiceTasks(
 export async function submitTextTasks(
   text: string,
   profileId: string,
+  actorMemberId?: number | null,
+  confirmAssignments = false,
 ): Promise<VoiceTasksResponse> {
+  const body: Record<string, unknown> = { text, profile_id: profileId }
+  if (actorMemberId != null) {
+    body.actor_member_id = actorMemberId
+  }
+  if (confirmAssignments) {
+    body.confirm_assignments = true
+  }
   const response = await fetch(`${API_BASE}/api/text-tasks`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, profile_id: profileId }),
+    body: JSON.stringify(body),
   })
   return parseResponse<VoiceTasksResponse>(response)
 }
 
+export async function confirmFamilyCapture(
+  proposalId: string,
+  overrides: Array<{ index: number; assignee_member_id: number | null }> = [],
+): Promise<VoiceTasksResponse> {
+  const response = await fetch(`${API_BASE}/api/family/capture/confirm`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ proposal_id: proposalId, overrides }),
+  })
+  return parseResponse<VoiceTasksResponse>(response)
+}
+
+export async function cancelFamilyCapture(proposalId: string): Promise<DeleteResponse> {
+  const response = await fetch(`${API_BASE}/api/family/capture/cancel`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ proposal_id: proposalId }),
+  })
+  return parseResponse<DeleteResponse>(response)
+}
+
+export async function markTaskCantDo(
+  taskId: number,
+  profileId: string,
+  actorMemberId: number,
+): Promise<Task> {
+  const response = await fetch(`${API_BASE}/api/tasks/${taskId}/cant-do`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ profile_id: profileId, actor_member_id: actorMemberId }),
+  })
+  return parseResponse<Task>(response)
+}
+
+export async function claimUnassignedTask(
+  taskId: number,
+  profileId: string,
+  actorMemberId: number,
+): Promise<Task> {
+  const response = await fetch(`${API_BASE}/api/tasks/${taskId}/claim`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ profile_id: profileId, actor_member_id: actorMemberId }),
+  })
+  return parseResponse<Task>(response)
+}
+
 export async function patchTask(
   taskId: number,
-  updates: { done?: boolean; reminder_at?: string | null },
+  updates: {
+    done?: boolean
+    reminder_at?: string | null
+    assignee_member_id?: number | null
+    completed_by_member_id?: number | null
+    recurrence?: RecurrenceType
+  },
 ): Promise<Task> {
   const response = await fetch(`${API_BASE}/api/tasks/${taskId}`, {
     method: 'PATCH',
@@ -191,8 +273,15 @@ export async function patchTask(
   return parseResponse<Task>(response)
 }
 
-export async function toggleTaskDone(taskId: number, done: boolean): Promise<Task> {
-  return patchTask(taskId, { done })
+export async function toggleTaskDone(
+  taskId: number,
+  done: boolean,
+  completedByMemberId?: number | null,
+): Promise<Task> {
+  return patchTask(taskId, {
+    done,
+    ...(completedByMemberId != null ? { completed_by_member_id: completedByMemberId } : {}),
+  })
 }
 
 export async function updateTaskReminder(
@@ -320,6 +409,200 @@ export async function confirmDocumentExtract(
     }),
   })
   return parseResponse<DocumentConfirmResponse>(response)
+}
+
+// ---- Family Space APIs ----
+
+export async function fetchFamilyMembers(profileId: string): Promise<FamilyMember[]> {
+  const params = new URLSearchParams({ profile_id: profileId })
+  const response = await fetch(`${API_BASE}/api/family/members?${params.toString()}`, {
+    method: 'GET',
+  })
+  const data = await parseResponse<FamilyMemberListResponse>(response)
+  return data.members
+}
+
+export async function createFamilyMember(payload: {
+  profile_id: string
+  name: string
+  role: FamilyRole
+  language_mix?: LanguageMix | null
+}): Promise<FamilyMember> {
+  const response = await fetch(`${API_BASE}/api/family/members`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return parseResponse<FamilyMember>(response)
+}
+
+export async function deleteFamilyMember(
+  profileId: string,
+  memberId: number,
+): Promise<DeleteResponse> {
+  const params = new URLSearchParams({ profile_id: profileId })
+  const response = await fetch(
+    `${API_BASE}/api/family/members/${memberId}?${params.toString()}`,
+    { method: 'DELETE' },
+  )
+  return parseResponse<DeleteResponse>(response)
+}
+
+export async function resetFamilyMemberClaim(
+  profileId: string,
+  memberId: number,
+): Promise<FamilyMember> {
+  const params = new URLSearchParams({ profile_id: profileId })
+  const response = await fetch(
+    `${API_BASE}/api/family/members/${memberId}/reset-claim?${params.toString()}`,
+    { method: 'POST' },
+  )
+  return parseResponse<FamilyMember>(response)
+}
+
+export async function fetchGroceryItems(profileId: string): Promise<GroceryItem[]> {
+  const params = new URLSearchParams({ profile_id: profileId })
+  const response = await fetch(`${API_BASE}/api/family/grocery?${params.toString()}`, {
+    method: 'GET',
+  })
+  const data = await parseResponse<GroceryListResponse>(response)
+  return data.items
+}
+
+export async function createGroceryItem(payload: {
+  profile_id: string
+  name: string
+  quantity_text?: string | null
+  added_by_member_id?: number | null
+}): Promise<GroceryItem> {
+  const response = await fetch(`${API_BASE}/api/family/grocery`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return parseResponse<GroceryItem>(response)
+}
+
+export async function toggleGroceryDone(
+  profileId: string,
+  itemId: number,
+  done: boolean,
+): Promise<GroceryItem> {
+  const params = new URLSearchParams({ profile_id: profileId })
+  const response = await fetch(
+    `${API_BASE}/api/family/grocery/${itemId}?${params.toString()}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ done }),
+    },
+  )
+  return parseResponse<GroceryItem>(response)
+}
+
+export async function deleteGroceryItem(
+  profileId: string,
+  itemId: number,
+): Promise<DeleteResponse> {
+  const params = new URLSearchParams({ profile_id: profileId })
+  const response = await fetch(
+    `${API_BASE}/api/family/grocery/${itemId}?${params.toString()}`,
+    { method: 'DELETE' },
+  )
+  return parseResponse<DeleteResponse>(response)
+}
+
+export async function clearDoneGroceries(profileId: string): Promise<{ cleared: number }> {
+  const params = new URLSearchParams({ profile_id: profileId })
+  const response = await fetch(`${API_BASE}/api/family/grocery/done?${params.toString()}`, {
+    method: 'DELETE',
+  })
+  return parseResponse<{ cleared: number }>(response)
+}
+
+export async function fetchFamilyInviteStatus(
+  profileId: string,
+): Promise<FamilyInviteStatusResponse> {
+  const params = new URLSearchParams({ profile_id: profileId })
+  const response = await fetch(`${API_BASE}/api/family/invites/status?${params.toString()}`, {
+    method: 'GET',
+  })
+  return parseResponse<FamilyInviteStatusResponse>(response)
+}
+
+export async function createFamilyInvite(
+  profileId: string,
+): Promise<FamilyInviteCreateResponse> {
+  const response = await fetch(`${API_BASE}/api/family/invites`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ profile_id: profileId }),
+  })
+  return parseResponse<FamilyInviteCreateResponse>(response)
+}
+
+export async function revokeFamilyInvites(
+  profileId: string,
+): Promise<{ profile_id: string; revoked_count: number }> {
+  const response = await fetch(`${API_BASE}/api/family/invites/revoke`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ profile_id: profileId }),
+  })
+  return parseResponse<{ profile_id: string; revoked_count: number }>(response)
+}
+
+export async function lookupFamilyInvite(token: string): Promise<FamilyInviteLookupResponse> {
+  const response = await fetch(
+    `${API_BASE}/api/family/invites/${encodeURIComponent(token)}`,
+    { method: 'GET' },
+  )
+  return parseResponse<FamilyInviteLookupResponse>(response)
+}
+
+export async function joinFamilyInvite(
+  token: string,
+  payload: { member_id?: number; name?: string; role?: FamilyRole },
+): Promise<FamilyInviteJoinResponse> {
+  const response = await fetch(
+    `${API_BASE}/api/family/invites/${encodeURIComponent(token)}/join`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  )
+  return parseResponse<FamilyInviteJoinResponse>(response)
+}
+
+export async function pollFamilyNotifications(
+  profileId: string,
+  memberId: number,
+): Promise<MemberNotificationListResponse> {
+  const params = new URLSearchParams({
+    profile_id: profileId,
+    member_id: String(memberId),
+  })
+  const response = await fetch(`${API_BASE}/api/family/notifications?${params.toString()}`, {
+    method: 'GET',
+  })
+  return parseResponse<MemberNotificationListResponse>(response)
+}
+
+export async function markNotificationRead(
+  profileId: string,
+  memberId: number,
+  notificationId: number,
+): Promise<DeleteResponse> {
+  const response = await fetch(
+    `${API_BASE}/api/family/notifications/${notificationId}/read`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profile_id: profileId, member_id: memberId }),
+    },
+  )
+  return parseResponse<DeleteResponse>(response)
 }
 
 export function base64ToAudioUrl(base64Audio: string, mimeType = 'audio/wav'): string {

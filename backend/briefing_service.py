@@ -19,7 +19,14 @@ from backend.languages import (
     user_input_has_hindi,
 )
 from backend.sarvam_service import SarvamPipeline, SarvamUpstreamError
-from backend.schemas import BriefingCard, LedgerSummary, ProfileOut, TaskOut
+from backend.schemas import (
+    BriefingCard,
+    FamilyMemberOut,
+    GroceryItemOut,
+    LedgerSummary,
+    ProfileOut,
+    TaskOut,
+)
 from backend.time_utils import now_ist, parse_iso_ist
 
 logger = logging.getLogger("rambl.briefing")
@@ -456,12 +463,151 @@ def _is_bullion_space(profile: ProfileOut) -> bool:
     ) or profile.briefing_kind == "bullion"
 
 
+def _build_family_section(
+    *,
+    profile: ProfileOut,
+    open_tasks: Sequence[TaskOut],
+    family_members: Sequence[FamilyMemberOut],
+    pending_groceries: Sequence[GroceryItemOut],
+    language_mix: str,
+    script: str,
+    reference_now: datetime | None = None,
+) -> tuple[list[BriefingCard], list[str], list[str], str]:
+    """Build deterministic family briefing cards (recurring, per-member, grocery) + speech."""
+    fetched_iso = now_ist(reference_now).isoformat(timespec="seconds")
+    cards: list[BriefingCard] = []
+    facts: list[str] = ["External feed: none (family space focuses on members, tasks, groceries)."]
+    required: list[str] = []
+    spoken_bits: list[str] = []
+
+    # 1. Today's recurring items first (medicine / bills)
+    recurring_today = [
+        t for t in open_tasks if t.recurrence != "none" and (t.when == "today" or t.overdue)
+    ]
+    if recurring_today:
+        rec_labels = [
+            f"{t.title} ({t.recurrence})"
+            + (f" at {_fmt_reminder_clock(t.reminder_at)}" if t.reminder_at else "")
+            for t in recurring_today[:4]
+        ]
+        cards.append(
+            BriefingCard(
+                title="Today's recurring reminders",
+                body=" · ".join(rec_labels),
+                source=profile.name,
+                source_url=None,
+                fetched_at=fetched_iso,
+                stale=False,
+                meta_note="Medicine & bills",
+            )
+        )
+        facts.append(
+            f"Today recurring reminders ({len(recurring_today)}): {', '.join(rec_labels)}."
+        )
+        required.append(str(len(recurring_today)))
+        if language_mix == "te-en" and script == "native":
+            spoken_bits.append(
+                f"ఈరోజు recurring reminders: {', '.join(t.title for t in recurring_today[:2])}."
+            )
+        elif language_mix in ("hi-en", "hi") and script == "native":
+            spoken_bits.append(
+                f"आज के recurring reminders: {', '.join(t.title for t in recurring_today[:2])}।"
+            )
+        else:
+            spoken_bits.append(
+                f"Recurring today: {', '.join(t.title for t in recurring_today[:2])}."
+            )
+
+    # 2. Per-member open task summary
+    if family_members:
+        member_counts: list[tuple[str, int]] = []
+        for member in family_members:
+            count = sum(1 for t in open_tasks if t.assignee_member_id == member.id)
+            if count > 0:
+                member_counts.append((member.name, count))
+        unassigned_count = sum(1 for t in open_tasks if t.assignee_member_id is None)
+        if member_counts:
+            if language_mix == "te-en" and script == "native":
+                spoken_str = ", ".join(
+                    f"{name} కి {cnt} {'task' if cnt == 1 else 'tasks'}"
+                    for name, cnt in member_counts
+                )
+            elif language_mix in ("hi-en", "hi") and script == "native":
+                spoken_str = ", ".join(
+                    f"{name} के {cnt} {'task' if cnt == 1 else 'tasks'}"
+                    for name, cnt in member_counts
+                )
+            elif language_mix in ("hi-en", "hi") and script == "roman":
+                spoken_str = ", ".join(
+                    f"{name} ke {cnt} {'task' if cnt == 1 else 'tasks'}"
+                    for name, cnt in member_counts
+                )
+            else:
+                spoken_str = ", ".join(
+                    f"{name}: {cnt} {'task' if cnt == 1 else 'tasks'}"
+                    for name, cnt in member_counts
+                )
+            body_parts = [f"{name}: {cnt}" for name, cnt in member_counts]
+            if unassigned_count > 0:
+                body_parts.append(f"Unassigned: {unassigned_count}")
+            cards.append(
+                BriefingCard(
+                    title="Tasks by family member",
+                    body=" · ".join(body_parts),
+                    source=profile.name,
+                    source_url=None,
+                    fetched_at=fetched_iso,
+                    stale=False,
+                    meta_note=f"{len(family_members)} family members",
+                )
+            )
+            facts.append(
+                f"Per-member open tasks: {', '.join(f'{n} {c}' for n, c in member_counts)}."
+            )
+            for _name, cnt in member_counts:
+                required.append(str(cnt))
+            spoken_bits.append(f"{spoken_str}.")
+
+    # 3. Shared grocery list pending count
+    if pending_groceries:
+        g_count = len(pending_groceries)
+        sample_names = ", ".join(
+            f"{g.name} ({g.quantity_text})" if g.quantity_text else g.name
+            for g in pending_groceries[:5]
+        )
+        cards.append(
+            BriefingCard(
+                title=f"Shared grocery list ({g_count} pending)",
+                body=sample_names,
+                source="Rambl Family Grocery",
+                source_url=None,
+                fetched_at=fetched_iso,
+                stale=False,
+                meta_note="Shared household checklist",
+            )
+        )
+        facts.append(f"Pending grocery items: {g_count} ({sample_names}).")
+        required.append(str(g_count))
+        if language_mix == "te-en" and script == "native":
+            spoken_bits.append(f"Grocery list లో {g_count} items pending ఉన్నాయి.")
+        elif language_mix in ("hi-en", "hi") and script == "native":
+            spoken_bits.append(f"Grocery list में {g_count} items बाकी हैं।")
+        elif language_mix in ("hi-en", "hi") and script == "roman":
+            spoken_bits.append(f"Grocery list mein {g_count} items pending hain.")
+        else:
+            spoken_bits.append(f"{g_count} grocery items are pending.")
+
+    return cards, facts, required, " ".join(spoken_bits)
+
+
 def build_briefing_facts(
     *,
     profile: ProfileOut,
     tasks: Sequence[TaskOut],
     external_result: FetchResult | None,
     ledger_summary: LedgerSummary | None = None,
+    family_members: Sequence[FamilyMemberOut] = (),
+    pending_groceries: Sequence[GroceryItemOut] = (),
     reference_now: datetime | None = None,
 ) -> BriefingFacts:
     """Deterministically assemble cards, facts block, guard numbers, and fallback spoken script."""
@@ -558,11 +704,22 @@ def build_briefing_facts(
             )
         )
     elif profile.kind == "family":
+        f_cards, f_facts, f_req, ext_spoken = _build_family_section(
+            profile=profile,
+            open_tasks=open_tasks,
+            family_members=family_members,
+            pending_groceries=pending_groceries,
+            language_mix=lang,
+            script=script,
+            reference_now=reference_now,
+        )
+        cards.extend(f_cards)
         cards.extend(_build_watch_cards(profile))
-        facts_lines.append("External feed: none (family space focuses on tasks and reminders).")
+        facts_lines.extend(f_facts)
+        required_numbers.extend(f_req)
         suggestion_fact = (
-            "Suggested action (watch/consider only): consider knocking out overdue or time-bound "
-            "errands first."
+            "Suggested action (watch/consider only): consider knocking out overdue or recurring "
+            "medicine/bill reminders first."
         )
         suggestion_spoken = (
             "ముందుగా time ఉన్న errands పూర్తి చేయడానికి consider చేయండి."
@@ -792,11 +949,20 @@ async def generate_morning_briefing(
         entries = await asyncio.to_thread(db.list_ledger_entries, db_path, profile.id)
         ledger_summary = db.compute_ledger_summary(entries, reference_now=reference_now)
 
+    family_members: list[FamilyMemberOut] = []
+    pending_groceries: list[GroceryItemOut] = []
+    if profile.kind == "family" and pipeline.settings.enable_family:
+        family_members = await asyncio.to_thread(db.list_family_members, db_path, profile.id)
+        all_groceries = await asyncio.to_thread(db.list_grocery_items, db_path, profile.id)
+        pending_groceries = [g for g in all_groceries if not g.done]
+
     facts = build_briefing_facts(
         profile=profile,
         tasks=tasks,
         external_result=ext_result,
         ledger_summary=ledger_summary,
+        family_members=family_members,
+        pending_groceries=pending_groceries,
         reference_now=reference_now,
     )
 

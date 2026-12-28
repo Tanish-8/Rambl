@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.languages import LanguageMix, ProfileKind, ScriptMode, get_language_spec
-from backend.time_utils import normalize_reminder_at
+from backend.time_utils import RecurrenceType, normalize_reminder_at
 
 WhenBucket = Literal["today", "tomorrow", "later"]
 PriorityLevel = Literal["high", "normal"]
@@ -16,12 +16,31 @@ BriefingKind = Literal["bullion", "ai-news", "topics", "tasks-only"]
 LedgerKind = Literal["sale", "expense", "udhaar_given", "udhaar_received"]
 DocumentKind = Literal["bill", "receipt", "invoice", "notice", "other"]
 FieldCertainty = Literal["clear", "unclear", "missing"]
+FamilyRole = Literal[
+    "dad",
+    "mom",
+    "son",
+    "daughter",
+    "parent",
+    "child",
+    "spouse",
+    "sibling",
+    "other",
+]
+VALID_FAMILY_ROLES: frozenset[str] = frozenset(
+    {"dad", "mom", "son", "daughter", "parent", "child", "spouse", "sibling", "other"}
+)
+NotificationKind = Literal["assigned", "reminder_due", "completed", "cant_do", "claimed"]
 
 MAX_TASK_TITLE_LEN = 200
 MAX_DUE_HINT_LEN = 80
 MAX_TEXT_INPUT_LEN = 2000
 MAX_TRANSLATE_INPUT_LEN = 2000
 MAX_LEDGER_AMOUNT_INR = 100_000_000  # 10 crore cap
+MAX_FAMILY_MEMBERS = 12
+MAX_MEMBER_NAME_LEN = 60
+MAX_GROCERY_NAME_LEN = 120
+MAX_GROCERY_QTY_LEN = 80
 DEFAULT_PROFILE_ID = "student"
 
 ALLOWED_TRANSLATE_SOURCE_CODES: frozenset[str] = frozenset(
@@ -328,6 +347,32 @@ class ProfileDeleteResponse(BaseModel):
     id: str
 
 
+class FamilyMemberDraft(BaseModel):
+    """Proposed family member extracted during voice/text space setup."""
+
+    name: str = Field(..., min_length=1, max_length=MAX_MEMBER_NAME_LEN)
+    role: FamilyRole = "other"
+    language_mix: LanguageMix | None = None
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _clean_name(cls, value: object) -> str:
+        if not isinstance(value, str):
+            raise ValueError("Member name must be a string.")
+        cleaned = " ".join(value.split()).strip()[:MAX_MEMBER_NAME_LEN]
+        if not cleaned or _URL_SCHEME_RE.search(cleaned):
+            raise ValueError("Member name must be a valid non-empty name.")
+        return cleaned
+
+    @field_validator("role", mode="before")
+    @classmethod
+    def _clean_role(cls, value: object) -> str:
+        if not isinstance(value, str):
+            return "other"
+        lowered = value.strip().lower()
+        return lowered if lowered in VALID_FAMILY_ROLES else "other"
+
+
 class ProfileDraft(BaseModel):
     """Proposed space configuration returned by POST /api/profile-setup before confirmation."""
 
@@ -345,6 +390,7 @@ class ProfileDraft(BaseModel):
     vocabulary: list[str] = Field(default_factory=list)
     watch_items: list[str] = Field(default_factory=list)
     briefing_time: str | None = None
+    proposed_members: list[FamilyMemberDraft] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _sync_tts_lang(self) -> ProfileDraft:
@@ -397,6 +443,10 @@ class ExtractedTask(BaseModel):
     due_hint: str = Field(default="", max_length=MAX_DUE_HINT_LEN)
     priority: PriorityLevel = "normal"
     reminder_at: str | None = None
+    assignee_name: str | None = None
+    assignee_member_id: int | None = None
+    assigned_by_member_id: int | None = None
+    recurrence: RecurrenceType = "none"
 
     @field_validator("title", mode="before")
     @classmethod
@@ -444,6 +494,47 @@ class ExtractedTask(BaseModel):
             return normalize_reminder_at(value)
         except ValueError:
             return None
+
+    @field_validator("assignee_name", mode="before")
+    @classmethod
+    def _clean_assignee_name(cls, value: object) -> str | None:
+        if value is None or not isinstance(value, str):
+            return None
+        cleaned = " ".join(value.split()).strip()[:MAX_MEMBER_NAME_LEN]
+        return cleaned or None
+
+    @field_validator("recurrence", mode="before")
+    @classmethod
+    def _clean_recurrence(cls, value: object) -> str:
+        if not isinstance(value, str):
+            return "none"
+        lowered = value.strip().lower()
+        return lowered if lowered in ("none", "daily", "weekly", "monthly") else "none"
+
+
+class ExtractedGroceryItem(BaseModel):
+    """Grocery item extracted from a family voice or text rambl."""
+
+    name: str = Field(..., min_length=1, max_length=MAX_GROCERY_NAME_LEN)
+    quantity_text: str | None = Field(default=None, max_length=MAX_GROCERY_QTY_LEN)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _clean_name(cls, value: object) -> str:
+        if not isinstance(value, str):
+            raise ValueError("name must be a string")
+        cleaned = " ".join(value.split()).strip()
+        if not cleaned:
+            raise ValueError("Grocery item name must not be empty")
+        return cleaned[:MAX_GROCERY_NAME_LEN]
+
+    @field_validator("quantity_text", mode="before")
+    @classmethod
+    def _clean_qty(cls, value: object) -> str | None:
+        if value is None or not isinstance(value, str):
+            return None
+        cleaned = " ".join(value.split()).strip()[:MAX_GROCERY_QTY_LEN]
+        return cleaned or None
 
 
 class ExtractedLedgerEntry(BaseModel):
@@ -594,6 +685,11 @@ class TaskOut(BaseModel):
     profile_id: str = DEFAULT_PROFILE_ID
     reminder_at: str | None = None
     overdue: bool = False
+    assignee_member_id: int | None = None
+    assigned_by_member_id: int | None = None
+    completed_by_member_id: int | None = None
+    recurrence: RecurrenceType = "none"
+    next_occurrence_id: int | None = None
 
 
 class TaskListResponse(BaseModel):
@@ -603,10 +699,13 @@ class TaskListResponse(BaseModel):
 
 
 class TaskPatchRequest(BaseModel):
-    """Request body for PATCH /api/tasks/{id} to toggle done or set/clear reminder_at."""
+    """Request body for PATCH /api/tasks/{id} to update done, reminder, assignee, or recurrence."""
 
     done: bool | None = None
     reminder_at: str | None = None
+    assignee_member_id: int | None = None
+    completed_by_member_id: int | None = None
+    recurrence: RecurrenceType | None = None
 
     @field_validator("reminder_at", mode="before")
     @classmethod
@@ -619,8 +718,12 @@ class TaskPatchRequest(BaseModel):
 
     @model_validator(mode="after")
     def _require_at_least_one_field(self) -> TaskPatchRequest:
-        if "done" not in self.model_fields_set and "reminder_at" not in self.model_fields_set:
-            raise ValueError("Provide at least one field to update: done or reminder_at.")
+        allowed_updates = {"done", "reminder_at", "assignee_member_id", "recurrence"}
+        if not (self.model_fields_set & allowed_updates):
+            raise ValueError(
+                "Provide at least one field to update: done, reminder_at, assignee_member_id, "
+                "or recurrence."
+            )
         if "done" in self.model_fields_set and self.done is None:
             raise ValueError("done must be a boolean.")
         return self
@@ -631,6 +734,8 @@ class TextTasksRequest(BaseModel):
 
     text: str = Field(..., min_length=1, max_length=MAX_TEXT_INPUT_LEN)
     profile_id: str = DEFAULT_PROFILE_ID
+    actor_member_id: int | None = None
+    confirm_assignments: bool = False
 
     @field_validator("text")
     @classmethod
@@ -649,6 +754,70 @@ class TextTasksRequest(BaseModel):
         return cleaned
 
 
+class GroceryItemOut(BaseModel):
+    """Persisted shared family grocery checklist item."""
+
+    id: int
+    profile_id: str
+    name: str
+    quantity_text: str | None = None
+    added_by_member_id: int | None = None
+    done: bool = False
+    created_at: str
+
+
+class FamilyProposedTask(BaseModel):
+    """Unconfirmed family task waiting for owner/member confirmation before saving."""
+
+    title: str
+    when: WhenBucket = "today"
+    due_hint: str = ""
+    priority: PriorityLevel = "normal"
+    reminder_at: str | None = None
+    recurrence: RecurrenceType = "none"
+    assignee_member_id: int | None = None
+    assignee_name: str | None = None
+    needs_assignee_choice: bool = False
+
+
+class FamilyCaptureProposalOut(BaseModel):
+    """Pending family capture proposal returned when assignee confirmation is needed."""
+
+    proposal_id: str
+    profile_id: str
+    transcript: str
+    tasks: list[FamilyProposedTask] = Field(default_factory=list)
+    grocery_items: list[ExtractedGroceryItem] = Field(default_factory=list)
+    unmatched_assignees: list[str] = Field(default_factory=list)
+
+
+class FamilyCaptureTaskOverride(BaseModel):
+    """Optional per-task assignee edit when confirming a family capture proposal."""
+
+    index: int = Field(..., ge=0)
+    assignee_member_id: int | None = None
+
+
+class FamilyCaptureConfirmRequest(BaseModel):
+    """Request body for POST /api/family/capture/confirm."""
+
+    proposal_id: str = Field(..., min_length=1, max_length=120)
+    overrides: list[FamilyCaptureTaskOverride] = Field(default_factory=list)
+
+
+class FamilyCaptureCancelRequest(BaseModel):
+    """Request body for POST /api/family/capture/cancel."""
+
+    proposal_id: str = Field(..., min_length=1, max_length=120)
+
+
+class TaskMemberActionRequest(BaseModel):
+    """Request body for POST /api/tasks/{id}/cant-do and POST /api/tasks/{id}/claim."""
+
+    profile_id: str = Field(..., min_length=1, max_length=40)
+    actor_member_id: int
+
+
 class VoiceTasksResponse(BaseModel):
     """Response for POST /api/voice-tasks and POST /api/text-tasks."""
 
@@ -656,6 +825,9 @@ class VoiceTasksResponse(BaseModel):
     language_code: str | None = None
     tasks: list[TaskOut]
     ledger_entries: list[LedgerEntryOut] = Field(default_factory=list)
+    grocery_items: list[GroceryItemOut] = Field(default_factory=list)
+    unmatched_assignees: list[str] = Field(default_factory=list)
+    pending_proposal: FamilyCaptureProposalOut | None = None
     confirmation_text: str
     confirmation_audio_base64: str | None = None
     audio_mime_type: str = "audio/wav"
@@ -664,6 +836,228 @@ class VoiceTasksResponse(BaseModel):
     detected_intent: str | None = None
     intent_label: str | None = None
     intent_probability: float | None = None
+
+
+# ---- Family Members, Grocery, Invites, and Member Notifications ----
+
+
+class FamilyMemberCreateRequest(BaseModel):
+    """Request body for POST /api/family/members."""
+
+    profile_id: str = Field(..., min_length=1, max_length=40)
+    name: str = Field(..., min_length=1, max_length=MAX_MEMBER_NAME_LEN)
+    role: FamilyRole = "other"
+    language_mix: LanguageMix | None = None
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _clean_name(cls, value: object) -> str:
+        if not isinstance(value, str):
+            raise ValueError("name must be a string")
+        cleaned = " ".join(value.split()).strip()[:MAX_MEMBER_NAME_LEN]
+        if not cleaned:
+            raise ValueError("Member name must not be empty.")
+        return cleaned
+
+
+class FamilyMemberUpdateRequest(BaseModel):
+    """Request body for PATCH /api/family/members/{id}."""
+
+    name: str | None = None
+    role: FamilyRole | None = None
+    language_mix: LanguageMix | None = None
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _clean_name(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("name must be a string")
+        cleaned = " ".join(value.split()).strip()[:MAX_MEMBER_NAME_LEN]
+        if not cleaned:
+            raise ValueError("Member name must not be empty.")
+        return cleaned
+
+    @model_validator(mode="after")
+    def _check_any_field(self) -> FamilyMemberUpdateRequest:
+        if not self.model_fields_set:
+            raise ValueError("Provide at least one member field to update.")
+        return self
+
+
+class FamilyMemberOut(BaseModel):
+    """Persisted family member."""
+
+    id: int
+    profile_id: str
+    name: str
+    role: FamilyRole
+    language_mix: LanguageMix | None = None
+    created_at: str
+    claimed: bool = False
+    claimed_at: str | None = None
+
+
+class FamilyMemberListResponse(BaseModel):
+    """Response for GET /api/family/members."""
+
+    profile_id: str
+    members: list[FamilyMemberOut]
+
+
+class GroceryCreateRequest(BaseModel):
+    """Request body for POST /api/family/grocery."""
+
+    profile_id: str = Field(..., min_length=1, max_length=40)
+    name: str = Field(..., min_length=1, max_length=MAX_GROCERY_NAME_LEN)
+    quantity_text: str | None = Field(default=None, max_length=MAX_GROCERY_QTY_LEN)
+    added_by_member_id: int | None = None
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _clean_name(cls, value: object) -> str:
+        if not isinstance(value, str):
+            raise ValueError("name must be a string")
+        cleaned = " ".join(value.split()).strip()[:MAX_GROCERY_NAME_LEN]
+        if not cleaned:
+            raise ValueError("Grocery item name must not be empty.")
+        return cleaned
+
+    @field_validator("quantity_text", mode="before")
+    @classmethod
+    def _clean_qty(cls, value: object) -> str | None:
+        if value is None or not isinstance(value, str):
+            return None
+        cleaned = " ".join(value.split()).strip()[:MAX_GROCERY_QTY_LEN]
+        return cleaned or None
+
+
+class GroceryPatchRequest(BaseModel):
+    """Request body for PATCH /api/family/grocery/{id}."""
+
+    done: bool | None = None
+    quantity_text: str | None = Field(default=None, max_length=MAX_GROCERY_QTY_LEN)
+
+    @model_validator(mode="after")
+    def _check_fields(self) -> GroceryPatchRequest:
+        if not self.model_fields_set:
+            raise ValueError("Provide done or quantity_text to update.")
+        return self
+
+
+class GroceryListResponse(BaseModel):
+    """Response for GET /api/family/grocery."""
+
+    profile_id: str
+    items: list[GroceryItemOut]
+
+
+class GroceryClearResponse(BaseModel):
+    """Response for DELETE /api/family/grocery/done."""
+
+    cleared: int
+
+
+class FamilyInviteCreateRequest(BaseModel):
+    """Request body for POST /api/family/invites."""
+
+    profile_id: str = Field(..., min_length=1, max_length=40)
+
+
+class FamilyInviteCreateResponse(BaseModel):
+    """Response returned once when creating/regenerating a family invite link."""
+
+    profile_id: str
+    token: str
+    join_path: str
+    expires_at: str
+    max_uses: int
+    uses_count: int
+
+
+class FamilyInviteStatusResponse(BaseModel):
+    """Safe metadata for Admin invite status (never returns raw token or hash)."""
+
+    profile_id: str
+    has_active_invite: bool
+    expires_at: str | None = None
+    max_uses: int = 12
+    uses_count: int = 0
+
+
+class FamilyInviteRevokeResponse(BaseModel):
+    """Response for POST /api/family/invites/revoke."""
+
+    profile_id: str
+    revoked_count: int
+
+
+class FamilyInviteLookupResponse(BaseModel):
+    """Public join-page metadata for a valid invite token."""
+
+    profile_id: str
+    family_name: str
+    members: list[FamilyMemberOut]
+    can_add_member: bool
+
+
+class FamilyInviteJoinRequest(BaseModel):
+    """Request body for POST /api/family/invites/{token}/join."""
+
+    member_id: int | None = None
+    name: str | None = Field(default=None, max_length=MAX_MEMBER_NAME_LEN)
+    role: FamilyRole = "other"
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _clean_name(cls, value: object) -> str | None:
+        if value is None or not isinstance(value, str):
+            return None
+        cleaned = " ".join(value.split()).strip()[:MAX_MEMBER_NAME_LEN]
+        return cleaned or None
+
+    @model_validator(mode="after")
+    def _require_existing_or_new(self) -> FamilyInviteJoinRequest:
+        if self.member_id is None and not self.name:
+            raise ValueError("Choose an existing family member or enter your name to join.")
+        return self
+
+
+class FamilyInviteJoinResponse(BaseModel):
+    """Response after joining a family space as a specific member."""
+
+    profile: ProfileOut
+    member: FamilyMemberOut
+    members: list[FamilyMemberOut]
+
+
+class MemberNotificationOut(BaseModel):
+    """Targeted in-app / browser notification for one family member."""
+
+    id: int
+    profile_id: str
+    member_id: int
+    task_id: int | None = None
+    kind: NotificationKind
+    message: str
+    created_at: str
+    read_at: str | None = None
+
+
+class MemberNotificationListResponse(BaseModel):
+    """Response for GET /api/family/notifications."""
+
+    profile_id: str
+    member_id: int
+    notifications: list[MemberNotificationOut]
+
+
+class NotificationReadRequest(BaseModel):
+    """Request body for POST /api/family/notifications/{id}/read."""
+
+    profile_id: str = Field(..., min_length=1, max_length=40)
+    member_id: int
 
 
 class TranslateRequest(BaseModel):

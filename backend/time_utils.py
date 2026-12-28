@@ -2,10 +2,32 @@
 
 from __future__ import annotations
 
+import calendar
 import re
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 IST = timezone(timedelta(hours=5, minutes=30))
+
+RecurrenceType = Literal["none", "daily", "weekly", "monthly"]
+
+_DAILY_RECURRENCE_RE = re.compile(
+    r"\b(daily|every\s+day|everyday|prath?i\s+roju|roju|roz|har\s+roz)\b|ప్రతి\s*రోజు|रोज़|रोज",
+    re.IGNORECASE,
+)
+_WEEKLY_RECURRENCE_RE = re.compile(
+    r"\b(weekly|every\s+week|prath?i\s+vaa?ram|har\s+hafte|"
+    r"every\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b|ప్రతి\s*వారం",
+    re.IGNORECASE,
+)
+_MONTHLY_RECURRENCE_RE = re.compile(
+    r"\b(monthly|every\s+month|prath?i\s+nela|har\s+mahine)\b|ప్రతి\s*నెల",
+    re.IGNORECASE,
+)
+_ORDINAL_DAY_RE = re.compile(
+    r"\b(?P<day>[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\b",
+    re.IGNORECASE,
+)
 
 _TIME_EXPR_RE = re.compile(
     r"(?:(?P<period_before>morning|afternoon|evening|night|subah|shaam|raat|udayam|sayantram)\s+)?"
@@ -170,3 +192,119 @@ def is_task_overdue(
             pass
 
     return False
+
+
+def detect_recurrence_hint(text: str) -> RecurrenceType:
+    """Detect daily, weekly, or monthly recurrence phrases in English/Telugu/Hindi."""
+    if not text or not text.strip():
+        return "none"
+    if _MONTHLY_RECURRENCE_RE.search(text):
+        return "monthly"
+    if _WEEKLY_RECURRENCE_RE.search(text):
+        return "weekly"
+    if _DAILY_RECURRENCE_RE.search(text):
+        return "daily"
+    return "none"
+
+
+def _add_one_month_ist(dt: datetime) -> datetime:
+    """Add one calendar month in IST, clamping day-of-month to target month length."""
+    year = dt.year + (1 if dt.month == 12 else 0)
+    month = 1 if dt.month == 12 else dt.month + 1
+    last_day = calendar.monthrange(year, month)[1]
+    day = min(dt.day, last_day)
+    return dt.replace(year=year, month=month, day=day)
+
+
+def resolve_monthly_day_reminder_at(
+    text: str,
+    reference_now: datetime | None = None,
+) -> str | None:
+    """Resolve phrases like 'prathi nela 5th current bill' into the next IST 5th at 09:00."""
+    if not text or not _MONTHLY_RECURRENCE_RE.search(text):
+        return None
+    # Strip explicit clock expressions before extracting day-of-month
+    match = _ORDINAL_DAY_RE.search(text)
+    if match is None:
+        return None
+    day_num = int(match.group("day"))
+    now = now_ist(reference_now)
+
+    # Check if an explicit clock time was also spoken
+    clock_iso = resolve_spoken_reminder_at(text, "today", reference_now=now)
+    if clock_iso:
+        clock_dt = parse_iso_ist(clock_iso)
+        hour, minute = clock_dt.hour, clock_dt.minute
+    else:
+        hour, minute = 9, 0
+
+    last_day_this_month = calendar.monthrange(now.year, now.month)[1]
+    candidate_day = min(day_num, last_day_this_month)
+    candidate = datetime(
+        year=now.year,
+        month=now.month,
+        day=candidate_day,
+        hour=hour,
+        minute=minute,
+        second=0,
+        tzinfo=IST,
+    )
+    if candidate.date() < now.date() or (candidate.date() == now.date() and candidate < now):
+        next_m = _add_one_month_ist(candidate.replace(day=1))
+        target_last = calendar.monthrange(next_m.year, next_m.month)[1]
+        candidate = next_m.replace(day=min(day_num, target_last), hour=hour, minute=minute)
+    return candidate.isoformat(timespec="seconds")
+
+
+def compute_next_occurrence(
+    *,
+    reminder_at: str | None,
+    recurrence: RecurrenceType,
+    reference_now: datetime | None = None,
+) -> tuple[str | None, Literal["today", "tomorrow", "later"], str]:
+    """Compute (next_reminder_at_ist, when_bucket, due_hint) for a completed recurring task."""
+    if recurrence == "none":
+        return None, "later", ""
+
+    now = now_ist(reference_now)
+    if reminder_at:
+        try:
+            base_dt = parse_iso_ist(reminder_at)
+        except ValueError:
+            base_dt = now.replace(hour=9, minute=0, second=0, microsecond=0)
+    else:
+        base_dt = now.replace(hour=9, minute=0, second=0, microsecond=0)
+
+    if recurrence == "daily":
+        next_dt = base_dt + timedelta(days=1)
+        while next_dt.date() < now.date():
+            next_dt += timedelta(days=1)
+    elif recurrence == "weekly":
+        next_dt = base_dt + timedelta(days=7)
+        while next_dt.date() < now.date():
+            next_dt += timedelta(days=7)
+    else:
+        next_dt = _add_one_month_ist(base_dt)
+        while next_dt.date() < now.date():
+            next_dt = _add_one_month_ist(next_dt)
+
+    today_d = now.date()
+    if next_dt.date() <= today_d:
+        when_bucket: Literal["today", "tomorrow", "later"] = "today"
+    elif next_dt.date() == today_d + timedelta(days=1):
+        when_bucket = "tomorrow"
+    else:
+        when_bucket = "later"
+
+    hour_12 = next_dt.hour % 12 or 12
+    ampm = "AM" if next_dt.hour < 12 else "PM"
+    clock = f"{hour_12}:{next_dt.minute:02d} {ampm}"
+
+    if recurrence == "daily":
+        due_hint = f"Daily · {clock}"
+    elif recurrence == "weekly":
+        due_hint = f"Weekly · {next_dt.strftime('%a')} {clock}"
+    else:
+        due_hint = f"Monthly · Day {next_dt.day}"
+
+    return next_dt.isoformat(timespec="seconds"), when_bucket, due_hint

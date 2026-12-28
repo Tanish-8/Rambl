@@ -37,13 +37,23 @@ function getInitialPermission(): ReminderPermissionState {
   return window.Notification.permission
 }
 
-export function useReminderNotifications(tasks: Task[]) {
+export function useReminderNotifications(
+  tasks: Task[],
+  options?: { isFamilySpace?: boolean; currentMemberId?: number | null },
+) {
   const [permission, setPermission] = useState<ReminderPermissionState>(getInitialPermission)
   const tasksRef = useRef<Task[]>(tasks)
+  const isFamilyRef = useRef(Boolean(options?.isFamilySpace))
+  const memberIdRef = useRef<number | null>(options?.currentMemberId ?? null)
 
   useEffect(() => {
     tasksRef.current = tasks
   }, [tasks])
+
+  useEffect(() => {
+    isFamilyRef.current = Boolean(options?.isFamilySpace)
+    memberIdRef.current = options?.currentMemberId ?? null
+  }, [options?.isFamilySpace, options?.currentMemberId])
 
   const checkDueReminders = useCallback(() => {
     if (typeof window === 'undefined' || !('Notification' in window)) {
@@ -59,6 +69,15 @@ export function useReminderNotifications(tasks: Task[]) {
 
     for (const task of tasksRef.current) {
       if (task.done || !task.reminder_at) continue
+      // In a shared family space, never fire someone else's assigned reminder on this device
+      if (
+        isFamilyRef.current &&
+        memberIdRef.current !== null &&
+        task.assignee_member_id !== null &&
+        task.assignee_member_id !== memberIdRef.current
+      ) {
+        continue
+      }
       const dueMs = Date.parse(task.reminder_at)
       if (Number.isNaN(dueMs) || dueMs > nowMs) continue
 

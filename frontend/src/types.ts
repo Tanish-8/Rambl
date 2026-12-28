@@ -17,6 +17,128 @@ export type LanguageMix =
   | 'od-en'
 export type ScriptMode = 'native' | 'roman'
 export type LedgerKind = 'sale' | 'expense' | 'udhaar_given' | 'udhaar_received'
+export type RecurrenceType = 'none' | 'daily' | 'weekly' | 'monthly'
+export type FamilyRole =
+  | 'dad'
+  | 'mom'
+  | 'son'
+  | 'daughter'
+  | 'parent'
+  | 'child'
+  | 'spouse'
+  | 'sibling'
+  | 'other'
+export type NotificationKind = 'assigned' | 'reminder_due' | 'completed' | 'cant_do' | 'claimed'
+
+export interface FamilyMemberDraft {
+  name: string
+  role: FamilyRole
+  language_mix: LanguageMix | null
+}
+
+export interface FamilyMember {
+  id: number
+  profile_id: string
+  name: string
+  role: FamilyRole
+  language_mix: LanguageMix | null
+  created_at: string
+  claimed?: boolean
+  claimed_at?: string | null
+}
+
+export interface ExtractedGroceryDraft {
+  name: string
+  quantity_text: string | null
+}
+
+export interface FamilyProposedTask {
+  title: string
+  when: WhenBucket
+  due_hint: string
+  priority: PriorityLevel
+  reminder_at: string | null
+  recurrence: RecurrenceType
+  assignee_member_id: number | null
+  assignee_name: string | null
+  needs_assignee_choice: boolean
+}
+
+export interface FamilyCaptureProposal {
+  proposal_id: string
+  profile_id: string
+  transcript: string
+  tasks: FamilyProposedTask[]
+  grocery_items: ExtractedGroceryDraft[]
+  unmatched_assignees: string[]
+}
+
+export interface FamilyMemberListResponse {
+  profile_id: string
+  members: FamilyMember[]
+}
+
+export interface GroceryItem {
+  id: number
+  profile_id: string
+  name: string
+  quantity_text: string | null
+  added_by_member_id: number | null
+  done: boolean
+  created_at: string
+}
+
+export interface GroceryListResponse {
+  profile_id: string
+  items: GroceryItem[]
+}
+
+export interface FamilyInviteCreateResponse {
+  profile_id: string
+  token: string
+  join_path: string
+  expires_at: string
+  max_uses: number
+  uses_count: number
+}
+
+export interface FamilyInviteStatusResponse {
+  profile_id: string
+  has_active_invite: boolean
+  expires_at: string | null
+  max_uses: number
+  uses_count: number
+}
+
+export interface FamilyInviteLookupResponse {
+  profile_id: string
+  family_name: string
+  members: FamilyMember[]
+  can_add_member: boolean
+}
+
+export interface FamilyInviteJoinResponse {
+  profile: Profile
+  member: FamilyMember
+  members: FamilyMember[]
+}
+
+export interface MemberNotification {
+  id: number
+  profile_id: string
+  member_id: number
+  task_id: number | null
+  kind: NotificationKind
+  message: string
+  created_at: string
+  read_at: string | null
+}
+
+export interface MemberNotificationListResponse {
+  profile_id: string
+  member_id: number
+  notifications: MemberNotification[]
+}
 
 export interface Profile {
   id: string
@@ -35,6 +157,7 @@ export interface Profile {
   vocabulary: string[]
   watch_items: string[]
   briefing_time: string | null
+  proposed_members?: FamilyMemberDraft[]
 }
 
 export interface ProfileListResponse {
@@ -74,6 +197,7 @@ export interface ProfileDraft {
   vocabulary: string[]
   watch_items: string[]
   briefing_time: string | null
+  proposed_members?: FamilyMemberDraft[]
 }
 
 export interface ProfileFieldDiff {
@@ -111,6 +235,11 @@ export interface Task {
   profile_id: string
   reminder_at: string | null
   overdue: boolean
+  assignee_member_id: number | null
+  assigned_by_member_id: number | null
+  completed_by_member_id: number | null
+  recurrence: RecurrenceType
+  next_occurrence_id?: number | null
 }
 
 export interface TaskListResponse {
@@ -157,6 +286,9 @@ export interface VoiceTasksResponse {
   language_code: string | null
   tasks: Task[]
   ledger_entries: LedgerEntry[]
+  grocery_items?: GroceryItem[]
+  unmatched_assignees?: string[]
+  pending_proposal?: FamilyCaptureProposal | null
   confirmation_text: string
   confirmation_audio_base64: string | null
   audio_mime_type: string

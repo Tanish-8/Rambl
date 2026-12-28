@@ -4,12 +4,14 @@ import {
   AlertTriangle,
   ArrowRight,
   Check,
+  Edit3,
   FileUp,
   Loader2,
   Mic,
   Play,
   ReceiptText,
   Square,
+  Users,
   Volume2,
   Waves,
   X,
@@ -20,11 +22,218 @@ import { MAX_RECORDING_SECONDS } from '../hooks/useAudioRecorder'
 import type {
   DocumentConfirmResponse,
   DocumentProposalResponse,
+  FamilyCaptureProposal,
+  FamilyMember,
   LedgerKind,
   ProfileKind,
+  WhenBucket,
 } from '../types'
+import { FAMILY_ROLE_LABELS } from '../utils/family'
 
 const MAX_DOC_BYTES = 5 * 1024 * 1024
+
+const WHEN_LABELS: Record<WhenBucket, string> = {
+  today: 'Today',
+  tomorrow: 'Tomorrow',
+  later: 'Later',
+}
+
+interface FamilyConfirmCardProps {
+  proposal: FamilyCaptureProposal
+  familyMembers: FamilyMember[]
+  isConfirming: boolean
+  onConfirm: (
+    proposalId: string,
+    overrides: Array<{ index: number; assignee_member_id: number | null }>,
+  ) => Promise<void>
+  onCancel: (proposalId: string) => Promise<void>
+}
+
+function FamilyConfirmCard({
+  proposal,
+  familyMembers,
+  isConfirming,
+  onConfirm,
+  onCancel,
+}: FamilyConfirmCardProps) {
+  const [assigneeByIndex, setAssigneeByIndex] = useState<Record<number, number | null>>(() => {
+    const init: Record<number, number | null> = {}
+    proposal.tasks.forEach((t, idx) => {
+      init[idx] = t.assignee_member_id
+    })
+    return init
+  })
+  const [editingIndices, setEditingIndices] = useState<Set<number>>(() => {
+    const set = new Set<number>()
+    proposal.tasks.forEach((t, idx) => {
+      if (t.needs_assignee_choice) {
+        set.add(idx)
+      }
+    })
+    return set
+  })
+
+  const memberById = new Map<number, FamilyMember>(familyMembers.map((m) => [m.id, m]))
+
+  function toggleEdit(idx: number) {
+    setEditingIndices((prev) => {
+      const next = new Set(prev)
+      if (next.has(idx)) {
+        next.delete(idx)
+      } else {
+        next.add(idx)
+      }
+      return next
+    })
+  }
+
+  async function handleConfirmClick() {
+    const overrides = proposal.tasks.map((_t, idx) => ({
+      index: idx,
+      assignee_member_id: assigneeByIndex[idx] ?? null,
+    }))
+    await onConfirm(proposal.proposal_id, overrides)
+  }
+
+  return (
+    <motion.div
+      className="family-confirm-card"
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.18 }}
+      role="region"
+      aria-label="Confirm family task assignment"
+    >
+      <div className="doc-proposal-header">
+        <div className="doc-proposal-title-row">
+          <Users size={15} strokeWidth={2} className="briefing-icon" />
+          <h3 className="doc-proposal-heading">Confirm before saving</h3>
+        </div>
+        <button
+          type="button"
+          className="banner-dismiss"
+          onClick={() => void onCancel(proposal.proposal_id)}
+          disabled={isConfirming}
+          aria-label="Cancel family task proposal"
+        >
+          <X size={15} strokeWidth={2} />
+        </button>
+      </div>
+
+      <p className="proposal-transcript">Heard: &ldquo;{proposal.transcript}&rdquo;</p>
+
+      <div className="family-confirm-list">
+        {proposal.tasks.map((t, idx) => {
+          const chosenId = assigneeByIndex[idx] ?? null
+          const chosenMember = chosenId !== null ? (memberById.get(chosenId) ?? null) : null
+          const isEditing = editingIndices.has(idx)
+          const assigneeDisplay = chosenMember
+            ? chosenMember.name
+            : t.needs_assignee_choice && t.assignee_name
+              ? `Pick member (${t.assignee_name} not found)`
+              : 'Unassigned'
+
+          return (
+            <div key={`${t.title}-${idx}`} className="family-confirm-row">
+              <div className="family-confirm-line">
+                <span className="family-confirm-main">
+                  Task: <strong>{t.title}</strong> → <strong>{assigneeDisplay}</strong> ·{' '}
+                  {WHEN_LABELS[t.when]}
+                </span>
+                {!t.needs_assignee_choice && (
+                  <button
+                    type="button"
+                    className="translate-toggle-btn"
+                    onClick={() => toggleEdit(idx)}
+                    disabled={isConfirming}
+                  >
+                    <Edit3 size={12} strokeWidth={2} />
+                    <span>{isEditing ? 'Done editing' : 'Edit assignee'}</span>
+                  </button>
+                )}
+              </div>
+
+              {t.needs_assignee_choice && t.assignee_name && chosenId === null && (
+                <p className="family-confirm-unknown">
+                  &ldquo;{t.assignee_name}&rdquo; isn&apos;t in your family list — pick who should
+                  take this or leave it unassigned.
+                </p>
+              )}
+
+              {isEditing && (
+                <div className="family-confirm-picker">
+                  <label className="form-label-inline" htmlFor={`confirm-assignee-${idx}`}>
+                    Assign to:
+                  </label>
+                  <select
+                    id={`confirm-assignee-${idx}`}
+                    className="form-control compact"
+                    value={chosenId === null ? '' : String(chosenId)}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setAssigneeByIndex((prev) => ({
+                        ...prev,
+                        [idx]: val ? Number.parseInt(val, 10) : null,
+                      }))
+                    }}
+                    disabled={isConfirming}
+                  >
+                    <option value="">Leave unassigned (I&apos;ll do it)</option>
+                    {familyMembers.map((m) => (
+                      <option key={m.id} value={String(m.id)}>
+                        {m.name} ({FAMILY_ROLE_LABELS[m.role]})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          )
+        })}
+
+        {proposal.grocery_items.length > 0 && (
+          <p className="family-confirm-groceries">
+            Also adds to grocery list:{' '}
+            <strong>
+              {proposal.grocery_items
+                .map((g) => (g.quantity_text ? `${g.name} (${g.quantity_text})` : g.name))
+                .join(', ')}
+            </strong>
+          </p>
+        )}
+      </div>
+
+      <div className="doc-proposal-actions">
+        <button
+          type="button"
+          className="briefing-button compact-btn"
+          onClick={() => void handleConfirmClick()}
+          disabled={isConfirming}
+        >
+          {isConfirming ? (
+            <>
+              <Loader2 className="icon-spin" size={13} strokeWidth={2} />
+              <span>Saving...</span>
+            </>
+          ) : (
+            <>
+              <Check size={13} strokeWidth={2.4} />
+              <span>Confirm</span>
+            </>
+          )}
+        </button>
+        <button
+          type="button"
+          className="subtle-action-button"
+          onClick={() => void onCancel(proposal.proposal_id)}
+          disabled={isConfirming}
+        >
+          Cancel
+        </button>
+      </div>
+    </motion.div>
+  )
+}
 
 interface LastCapture {
   transcript: string
@@ -34,6 +243,7 @@ interface LastCapture {
   fallbackUsed: boolean
   ttsWarning: string | null
   intentLabel: string | null
+  unmatchedAssignees: string[]
   source: 'voice' | 'text'
 }
 
@@ -41,6 +251,9 @@ interface CaptureDockProps {
   profileId: string
   profileKind: ProfileKind
   businessType: string
+  familyMembers?: FamilyMember[]
+  pendingFamilyProposal?: FamilyCaptureProposal | null
+  isConfirmingFamilyProposal?: boolean
   isRecording: boolean
   isProcessing: boolean
   elapsedMs: number
@@ -53,6 +266,11 @@ interface CaptureDockProps {
   onSubmitText: (text: string) => Promise<void>
   onReplayConfirmation: () => void
   onDocumentSaved: (result: DocumentConfirmResponse) => Promise<void>
+  onConfirmFamilyProposal?: (
+    proposalId: string,
+    overrides: Array<{ index: number; assignee_member_id: number | null }>,
+  ) => Promise<void>
+  onCancelFamilyProposal?: (proposalId: string) => Promise<void>
 }
 
 function formatTimer(ms: number): string {
@@ -66,6 +284,9 @@ export function CaptureDock({
   profileId,
   profileKind,
   businessType,
+  familyMembers = [],
+  pendingFamilyProposal = null,
+  isConfirmingFamilyProposal = false,
   isRecording,
   isProcessing,
   elapsedMs,
@@ -78,6 +299,8 @@ export function CaptureDock({
   onSubmitText,
   onReplayConfirmation,
   onDocumentSaved,
+  onConfirmFamilyProposal,
+  onCancelFamilyProposal,
 }: CaptureDockProps) {
   const [noteText, setNoteText] = useState('')
   const [isScanningDoc, setIsScanningDoc] = useState(false)
@@ -99,7 +322,7 @@ export function CaptureDock({
         ? 'Speak or type tasks & khata — e.g. ivvala 5000 sales ayyayi, Ramesh ki 2000 udhaar, repu 9 ki karigar call'
         : 'Speak or type tasks & khata — e.g. ivvala 5000 sales ayyayi, Ramesh ki 2000 udhaar, repu stock order'
       : profileKind === 'family'
-        ? 'Or type a quick rambl — e.g. ivvala evening 6 ki electricity bill pay cheyyali, repu groceries'
+        ? 'Speak or type tasks, members & groceries — e.g. amma ki daily morning 8 ki medicine reminder, palak & milk add cheyyi'
         : 'Or type a quick rambl — e.g. repu morning 9 ki referee ki mail cheyyali, ivvala evening 6 ki lab commit'
 
   async function handleTextSubmit(event: FormEvent<HTMLFormElement>) {
@@ -484,6 +707,17 @@ export function CaptureDock({
         </button>
       </form>
 
+      {pendingFamilyProposal && onConfirmFamilyProposal && onCancelFamilyProposal && (
+        <FamilyConfirmCard
+          key={pendingFamilyProposal.proposal_id}
+          proposal={pendingFamilyProposal}
+          familyMembers={familyMembers}
+          isConfirming={isConfirmingFamilyProposal}
+          onConfirm={onConfirmFamilyProposal}
+          onCancel={onCancelFamilyProposal}
+        />
+      )}
+
       {lastCapture && (
         <motion.div
           className="transcript-strip"
@@ -540,6 +774,11 @@ export function CaptureDock({
             <span className="confirmation-text">{lastCapture.confirmationText}</span>
             {lastCapture.intentLabel && (
               <span className="intent-chip">Sorted as: {lastCapture.intentLabel}</span>
+            )}
+            {lastCapture.unmatchedAssignees.length > 0 && (
+              <span className="confirmation-warning">
+                Not in family members (left unassigned): {lastCapture.unmatchedAssignees.join(', ')}
+              </span>
             )}
             {lastCapture.ttsWarning && (
               <span className="confirmation-warning">{lastCapture.ttsWarning}</span>

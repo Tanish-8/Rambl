@@ -3,29 +3,42 @@ import {
   AlertCircle,
   Bell,
   BellRing,
+  Check,
   Clock,
   Globe,
   Loader2,
   RefreshCw,
   SlidersHorizontal,
   Square,
+  UserCheck,
   Volume2,
+  VolumeX,
   X,
 } from 'lucide-react'
 import { MotionConfig, motion } from 'motion/react'
 import {
   ApiRequestError,
   base64ToAudioUrl,
+  cancelFamilyCapture,
+  claimUnassignedTask,
+  clearDoneGroceries,
+  confirmFamilyCapture,
+  createGroceryItem,
   createLedgerEntry,
+  deleteGroceryItem,
   deleteLedgerEntry,
   deleteTask,
   draftDuesReminder,
   fetchBriefing,
   fetchDigest,
+  fetchFamilyMembers,
+  fetchGroceryItems,
   fetchLedger,
   fetchProfiles,
   fetchTasks,
+  markTaskCantDo,
   submitTextTasks,
+  toggleGroceryDone,
   toggleTaskDone,
   updateTaskReminder,
   uploadVoiceTasks,
@@ -33,26 +46,66 @@ import {
 import { AdminPanel } from './components/AdminPanel'
 import { BriefingPanel } from './components/BriefingPanel'
 import { CaptureDock } from './components/CaptureDock'
+import { FamilyJoinPage } from './components/FamilyJoinPage'
+import { FamilyMembersBar } from './components/FamilyMembersBar'
+import { GroceryPanel } from './components/GroceryPanel'
 import { KhataPanel } from './components/KhataPanel'
 import { OnboardingFlow } from './components/OnboardingFlow'
 import { TaskBoard } from './components/TaskBoard'
 import { type RecordedClip, useAudioRecorder } from './hooks/useAudioRecorder'
+import { useFamilyNotifications } from './hooks/useFamilyNotifications'
 import { useReminderNotifications } from './hooks/useReminderNotifications'
 import type {
   BriefingResponse,
   DocumentConfirmResponse,
   DuesReminderDraftResponse,
+  FamilyCaptureProposal,
+  FamilyInviteJoinResponse,
+  FamilyMember,
+  GroceryItem,
   LedgerEntry,
   LedgerKind,
   LedgerSummary,
+  MemberNotification,
   Profile,
   ProfileKind,
   Task,
   VoiceTasksResponse,
 } from './types'
+import { FAMILY_ROLE_LABELS } from './utils/family'
 import { formatLanguageLabel } from './utils/languages'
 
 const ACTIVE_PROFILE_STORAGE = 'rambl.activeProfileId'
+const FAMILY_MEMBER_STORAGE = 'rambl.familyMemberId'
+
+function readJoinTokenFromPath(): string | null {
+  if (typeof window === 'undefined') return null
+  const match = window.location.pathname.match(/^\/join\/([A-Za-z0-9_-]{16,128})\/?$/)
+  return match ? match[1] : null
+}
+
+function readStoredFamilyMemberId(): number | null {
+  try {
+    const saved = window.localStorage.getItem(FAMILY_MEMBER_STORAGE)
+    if (!saved) return null
+    const parsed = Number.parseInt(saved, 10)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function writeStoredFamilyMemberId(memberId: number | null): void {
+  try {
+    if (memberId !== null) {
+      window.localStorage.setItem(FAMILY_MEMBER_STORAGE, String(memberId))
+    } else {
+      window.localStorage.removeItem(FAMILY_MEMBER_STORAGE)
+    }
+  } catch {
+    // Ignore storage write issues.
+  }
+}
 
 const EMPTY_LEDGER_SUMMARY: LedgerSummary = {
   today_sales_inr: 0,
@@ -77,6 +130,7 @@ interface LastCaptureState {
   fallbackUsed: boolean
   ttsWarning: string | null
   intentLabel: string | null
+  unmatchedAssignees: string[]
   source: 'voice' | 'text'
 }
 
@@ -112,6 +166,7 @@ function writeStoredActiveProfileId(profileId: string | null): void {
 }
 
 export default function App() {
+  const [joinToken, setJoinToken] = useState<string | null>(() => readJoinTokenFromPath())
   const [bootState, setBootState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [bootError, setBootError] = useState<string | null>(null)
   const [bootAttempt, setBootAttempt] = useState(0)
@@ -126,6 +181,21 @@ export default function App() {
   const [ledgerEntries, setLedgerEntries] = useState<LedgerEntry[]>([])
   const [ledgerSummary, setLedgerSummary] = useState<LedgerSummary>(EMPTY_LEDGER_SUMMARY)
   const [isLoadingLedger, setIsLoadingLedger] = useState(false)
+
+  // Family space state
+  const [familyMembers, setFamilyMembers] = useState<FamilyMember[]>([])
+  const [currentMemberId, setCurrentMemberId] = useState<number | null>(() =>
+    readStoredFamilyMemberId(),
+  )
+  const [selectedMemberFilterId, setSelectedMemberFilterId] = useState<number | null>(null)
+  const [groceryItems, setGroceryItems] = useState<GroceryItem[]>([])
+  const [isLoadingGrocery, setIsLoadingGrocery] = useState(false)
+  const [joinWelcomeToast, setJoinWelcomeToast] = useState<string | null>(null)
+  const [pendingFamilyProposal, setPendingFamilyProposal] =
+    useState<FamilyCaptureProposal | null>(null)
+  const [isConfirmingFamilyProposal, setIsConfirmingFamilyProposal] = useState(false)
+  const [highlightedTaskId, setHighlightedTaskId] = useState<number | null>(null)
+  const highlightTimerRef = useRef<number | null>(null)
 
   const [isProcessing, setIsProcessing] = useState(false)
   const [isDigestLoading, setIsDigestLoading] = useState(false)
@@ -149,13 +219,50 @@ export default function App() {
   const audioUrlRef = useRef<string | null>(null)
   const playbackRunIdRef = useRef(0)
 
-  const { permission: notificationPermission, enableReminders } =
-    useReminderNotifications(tasks)
-
   const activeProfile =
     activeProfileId !== null
       ? (profiles.find((p) => p.id === activeProfileId) ?? null)
       : null
+
+  const isFamilySpace = activeProfile?.kind === 'family'
+  const currentMember =
+    isFamilySpace && currentMemberId !== null
+      ? (familyMembers.find((m) => m.id === currentMemberId) ?? null)
+      : null
+  const activeMemberId = currentMember?.id ?? null
+
+  const { permission: notificationPermission, enableReminders } = useReminderNotifications(tasks, {
+    isFamilySpace,
+    currentMemberId: activeMemberId,
+  })
+
+  const syncFamilySpace = useCallback(async () => {
+    if (!activeProfileId || !isFamilySpace) return
+    try {
+      const [latestTasks, latestGroceries, latestMembers] = await Promise.all([
+        fetchTasks(activeProfileId),
+        fetchGroceryItems(activeProfileId),
+        fetchFamilyMembers(activeProfileId),
+      ])
+      setTasks(latestTasks)
+      setGroceryItems(latestGroceries)
+      setFamilyMembers(latestMembers)
+    } catch {
+      // Background sync failure should never interrupt the dashboard.
+    }
+  }, [activeProfileId, isFamilySpace])
+
+  const {
+    unreadNotifications,
+    speakAlerts,
+    toggleSpeakAlerts,
+    markRead: handleMarkNotificationRead,
+  } = useFamilyNotifications(
+    activeProfileId,
+    activeMemberId,
+    Boolean(isFamilySpace && !showAdmin && !joinToken),
+    syncFamilySpace,
+  )
 
   const stopAudio = useCallback(() => {
     playbackRunIdRef.current += 1
@@ -256,6 +363,30 @@ export default function App() {
     }
   }, [])
 
+  const refreshFamilyData = useCallback(async (profileId: string) => {
+    setIsLoadingGrocery(true)
+    try {
+      const [loadedMembers, loadedGroceries] = await Promise.all([
+        fetchFamilyMembers(profileId),
+        fetchGroceryItems(profileId),
+      ])
+      setFamilyMembers(loadedMembers)
+      setGroceryItems(loadedGroceries)
+      const storedMember = readStoredFamilyMemberId()
+      if (storedMember !== null && loadedMembers.some((m) => m.id === storedMember)) {
+        setCurrentMemberId(storedMember)
+      } else if (storedMember !== null) {
+        writeStoredFamilyMemberId(null)
+        setCurrentMemberId(null)
+      }
+    } catch {
+      setFamilyMembers([])
+      setGroceryItems([])
+    } finally {
+      setIsLoadingGrocery(false)
+    }
+  }, [])
+
   // Boot: resolve locked active profile against live /api/profiles without silent fallback
   useEffect(() => {
     let cancelled = false
@@ -331,6 +462,14 @@ export default function App() {
         setLedgerEntries([])
         setLedgerSummary(EMPTY_LEDGER_SUMMARY)
       }
+
+      if (activeProfileKind === 'family' && !cancelled) {
+        await refreshFamilyData(currentId)
+      } else if (!cancelled) {
+        setFamilyMembers([])
+        setGroceryItems([])
+        setSelectedMemberFilterId(null)
+      }
     }
 
     void loadSpaceData()
@@ -338,10 +477,10 @@ export default function App() {
       cancelled = true
       stopAudio()
     }
-  }, [activeProfileId, activeProfileKind, refreshLedger, stopAudio])
+  }, [activeProfileId, activeProfileKind, refreshLedger, refreshFamilyData, stopAudio])
 
   const lockToProfile = useCallback(
-    (nextProfileId: string) => {
+    (nextProfileId: string, nextMemberId: number | null = null) => {
       stopAudio()
       setErrorMessage(null)
       setDigestBanner(null)
@@ -351,12 +490,81 @@ export default function App() {
       setTasks([])
       setLedgerEntries([])
       setLedgerSummary(EMPTY_LEDGER_SUMMARY)
+      setFamilyMembers([])
+      setGroceryItems([])
+      setSelectedMemberFilterId(null)
+      setPendingFamilyProposal(null)
+      setHighlightedTaskId(null)
       setIsLoadingTasks(true)
       writeStoredActiveProfileId(nextProfileId)
+      writeStoredFamilyMemberId(nextMemberId)
+      setCurrentMemberId(nextMemberId)
       setActiveProfileId(nextProfileId)
       setShowAdmin(false)
     },
     [stopAudio],
+  )
+
+  const handleJoinedFamily = useCallback(
+    (result: FamilyInviteJoinResponse) => {
+      setProfiles((prev) => {
+        const filtered = prev.filter((p) => p.id !== result.profile.id)
+        return [...filtered, result.profile]
+      })
+      window.history.replaceState({}, '', '/')
+      setJoinToken(null)
+      setBootState('ready')
+      lockToProfile(result.profile.id, result.member.id)
+      setFamilyMembers(result.members)
+      const roleLabel = FAMILY_ROLE_LABELS[result.member.role]
+      const joinedAs =
+        result.member.role === 'dad' ||
+        result.member.role === 'mom' ||
+        result.member.role === 'son' ||
+        result.member.role === 'daughter'
+          ? result.member.name.toLowerCase() === roleLabel.toLowerCase()
+            ? roleLabel
+            : `${roleLabel} (${result.member.name})`
+          : result.member.name
+      setJoinWelcomeToast(`Joined as ${joinedAs}. Tasks for you will appear here.`)
+    },
+    [lockToProfile],
+  )
+
+  const handleExitJoin = useCallback(() => {
+    window.history.replaceState({}, '', '/')
+    setJoinToken(null)
+  }, [])
+
+  const handleFamilyMembersChanged = useCallback(
+    (profileId: string, nextMembers: FamilyMember[]) => {
+      if (profileId !== activeProfileId) return
+      setFamilyMembers(nextMembers)
+      if (currentMemberId !== null && !nextMembers.some((m) => m.id === currentMemberId)) {
+        writeStoredFamilyMemberId(null)
+        setCurrentMemberId(null)
+      }
+      if (
+        selectedMemberFilterId !== null &&
+        !nextMembers.some((m) => m.id === selectedMemberFilterId)
+      ) {
+        setSelectedMemberFilterId(null)
+      }
+    },
+    [activeProfileId, currentMemberId, selectedMemberFilterId],
+  )
+
+  const handleSelectDeviceMember = useCallback(
+    (profileId: string, member: FamilyMember) => {
+      if (profileId !== activeProfileId) {
+        lockToProfile(profileId, member.id)
+        return
+      }
+      writeStoredFamilyMemberId(member.id)
+      setCurrentMemberId(member.id)
+      setShowAdmin(false)
+    },
+    [activeProfileId, lockToProfile],
   )
 
   const handleOnboardingComplete = useCallback(
@@ -374,11 +582,16 @@ export default function App() {
     (remainingProfiles: Profile[]) => {
       stopAudio()
       writeStoredActiveProfileId(null)
+      writeStoredFamilyMemberId(null)
+      setCurrentMemberId(null)
       setProfiles(remainingProfiles)
       setActiveProfileId(null)
       setTasks([])
       setLedgerEntries([])
       setLedgerSummary(EMPTY_LEDGER_SUMMARY)
+      setFamilyMembers([])
+      setGroceryItems([])
+      setSelectedMemberFilterId(null)
       setDigestBanner(null)
       setBriefingData(null)
       setBriefingError(null)
@@ -392,6 +605,14 @@ export default function App() {
   const handleCaptureResponse = useCallback(
     async (result: VoiceTasksResponse, source: 'voice' | 'text') => {
       if (!activeProfileId) return
+
+      // If family extraction returned an assignment confirm proposal, display it without saving yet
+      if (result.pending_proposal) {
+        setPendingFamilyProposal(result.pending_proposal)
+        return
+      }
+
+      setPendingFamilyProposal(null)
       if (result.tasks.length > 0) {
         setTasks((prev) => {
           const existingIds = new Set(result.tasks.map((t) => t.id))
@@ -404,6 +625,15 @@ export default function App() {
         await refreshLedger(activeProfileId)
       }
 
+      if (result.grocery_items && result.grocery_items.length > 0) {
+        try {
+          const latestGroceries = await fetchGroceryItems(activeProfileId)
+          setGroceryItems(latestGroceries)
+        } catch {
+          // Keep existing items if refresh fails.
+        }
+      }
+
       setLastCapture({
         transcript: result.transcript,
         languageCode: result.language_code,
@@ -413,6 +643,7 @@ export default function App() {
         fallbackUsed: result.fallback_used,
         ttsWarning: result.tts_warning,
         intentLabel: result.intent_label ?? null,
+        unmatchedAssignees: result.unmatched_assignees ?? [],
         source,
       })
 
@@ -427,6 +658,38 @@ export default function App() {
     [activeProfileId, playBase64Audio, refreshLedger],
   )
 
+  const handleConfirmFamilyProposal = useCallback(
+    async (
+      proposalId: string,
+      overrides: Array<{ index: number; assignee_member_id: number | null }>,
+    ) => {
+      setErrorMessage(null)
+      setIsConfirmingFamilyProposal(true)
+      try {
+        const saved = await confirmFamilyCapture(proposalId, overrides)
+        await handleCaptureResponse(saved, 'text')
+      } catch (err) {
+        const msg =
+          err instanceof ApiRequestError
+            ? err.message
+            : 'Could not confirm that task right now. Please try again.'
+        setErrorMessage(msg)
+      } finally {
+        setIsConfirmingFamilyProposal(false)
+      }
+    },
+    [handleCaptureResponse],
+  )
+
+  const handleCancelFamilyProposal = useCallback(async (proposalId: string) => {
+    setPendingFamilyProposal(null)
+    try {
+      await cancelFamilyCapture(proposalId)
+    } catch {
+      // Non-blocking.
+    }
+  }, [])
+
   const handleClipReady = useCallback(
     async (clip: RecordedClip) => {
       if (!activeProfileId) return
@@ -438,6 +701,8 @@ export default function App() {
           clip.filename,
           clip.mimeType,
           activeProfileId,
+          isFamilySpace ? activeMemberId : null,
+          isFamilySpace,
         )
         await handleCaptureResponse(result, 'voice')
       } catch (err) {
@@ -450,7 +715,7 @@ export default function App() {
         setIsProcessing(false)
       }
     },
-    [activeProfileId, handleCaptureResponse],
+    [activeProfileId, isFamilySpace, activeMemberId, handleCaptureResponse],
   )
 
   const {
@@ -489,7 +754,12 @@ export default function App() {
       clearRecorderError()
       setIsProcessing(true)
       try {
-        const result = await submitTextTasks(text, activeProfileId)
+        const result = await submitTextTasks(
+          text,
+          activeProfileId,
+          isFamilySpace ? activeMemberId : null,
+          isFamilySpace,
+        )
         await handleCaptureResponse(result, 'text')
       } catch (err) {
         const msg =
@@ -501,27 +771,174 @@ export default function App() {
         setIsProcessing(false)
       }
     },
-    [activeProfileId, clearRecorderError, handleCaptureResponse],
+    [activeProfileId, isFamilySpace, activeMemberId, clearRecorderError, handleCaptureResponse],
   )
 
-  const handleToggleDone = useCallback(async (task: Task) => {
+  const handleMarkCantDo = useCallback(
+    async (task: Task) => {
+      if (!activeProfileId || activeMemberId === null) return
+      setErrorMessage(null)
+      setPendingTaskIds((prev) => new Set(prev).add(task.id))
+      try {
+        const updated = await markTaskCantDo(task.id, activeProfileId, activeMemberId)
+        setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)))
+      } catch (err) {
+        const msg =
+          err instanceof ApiRequestError ? err.message : 'Could not update that task.'
+        setErrorMessage(msg)
+      } finally {
+        setPendingTaskIds((prev) => {
+          const next = new Set(prev)
+          next.delete(task.id)
+          return next
+        })
+      }
+    },
+    [activeProfileId, activeMemberId],
+  )
+
+  const handleClaimTask = useCallback(
+    async (task: Task) => {
+      if (!activeProfileId || activeMemberId === null) return
+      setErrorMessage(null)
+      setPendingTaskIds((prev) => new Set(prev).add(task.id))
+      try {
+        const updated = await claimUnassignedTask(task.id, activeProfileId, activeMemberId)
+        setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)))
+      } catch (err) {
+        const msg =
+          err instanceof ApiRequestError ? err.message : 'Could not claim that task.'
+        setErrorMessage(msg)
+      } finally {
+        setPendingTaskIds((prev) => {
+          const next = new Set(prev)
+          next.delete(task.id)
+          return next
+        })
+      }
+    },
+    [activeProfileId, activeMemberId],
+  )
+
+  const handleFocusNotificationTask = useCallback(
+    async (notif: MemberNotification) => {
+      void handleMarkNotificationRead(notif.id)
+      if (!notif.task_id || !activeProfileId) return
+      const targetId = notif.task_id
+      setSelectedMemberFilterId(null)
+      await syncFamilySpace()
+      setHighlightedTaskId(targetId)
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current)
+      }
+      window.setTimeout(() => {
+        const el = document.getElementById(`task-card-${targetId}`)
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      }, 60)
+      highlightTimerRef.current = window.setTimeout(() => {
+        setHighlightedTaskId(null)
+      }, 2800)
+    },
+    [activeProfileId, handleMarkNotificationRead, syncFamilySpace],
+  )
+
+  const handleToggleDone = useCallback(
+    async (task: Task) => {
+      setErrorMessage(null)
+      setPendingTaskIds((prev) => new Set(prev).add(task.id))
+      try {
+        const updated = await toggleTaskDone(
+          task.id,
+          !task.done,
+          isFamilySpace ? activeMemberId : null,
+        )
+        if (updated.next_occurrence_id && activeProfileId) {
+          const reloaded = await fetchTasks(activeProfileId)
+          setTasks(reloaded)
+        } else {
+          setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)))
+        }
+      } catch (err) {
+        const msg =
+          err instanceof ApiRequestError ? err.message : 'Could not update that task.'
+        setErrorMessage(msg)
+      } finally {
+        setPendingTaskIds((prev) => {
+          const next = new Set(prev)
+          next.delete(task.id)
+          return next
+        })
+      }
+    },
+    [activeProfileId, isFamilySpace, activeMemberId],
+  )
+
+  const handleAddGrocery = useCallback(
+    async (name: string, quantityText: string | null) => {
+      if (!activeProfileId) return
+      setErrorMessage(null)
+      try {
+        await createGroceryItem({
+          profile_id: activeProfileId,
+          name,
+          quantity_text: quantityText,
+          added_by_member_id: activeMemberId,
+        })
+        const latest = await fetchGroceryItems(activeProfileId)
+        setGroceryItems(latest)
+      } catch (err) {
+        const msg =
+          err instanceof ApiRequestError ? err.message : 'Could not add grocery item.'
+        setErrorMessage(msg)
+      }
+    },
+    [activeProfileId, activeMemberId],
+  )
+
+  const handleToggleGroceryDone = useCallback(
+    async (item: GroceryItem) => {
+      if (!activeProfileId) return
+      setErrorMessage(null)
+      try {
+        const updated = await toggleGroceryDone(activeProfileId, item.id, !item.done)
+        setGroceryItems((prev) => prev.map((g) => (g.id === updated.id ? updated : g)))
+      } catch (err) {
+        const msg =
+          err instanceof ApiRequestError ? err.message : 'Could not update grocery item.'
+        setErrorMessage(msg)
+      }
+    },
+    [activeProfileId],
+  )
+
+  const handleDeleteGrocery = useCallback(
+    async (itemId: number) => {
+      if (!activeProfileId) return
+      setErrorMessage(null)
+      try {
+        await deleteGroceryItem(activeProfileId, itemId)
+        setGroceryItems((prev) => prev.filter((g) => g.id !== itemId))
+      } catch (err) {
+        const msg =
+          err instanceof ApiRequestError ? err.message : 'Could not delete grocery item.'
+        setErrorMessage(msg)
+      }
+    },
+    [activeProfileId],
+  )
+
+  const handleClearDoneGroceries = useCallback(async () => {
+    if (!activeProfileId) return
     setErrorMessage(null)
-    setPendingTaskIds((prev) => new Set(prev).add(task.id))
     try {
-      const updated = await toggleTaskDone(task.id, !task.done)
-      setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)))
+      await clearDoneGroceries(activeProfileId)
+      setGroceryItems((prev) => prev.filter((g) => !g.done))
     } catch (err) {
       const msg =
-        err instanceof ApiRequestError ? err.message : 'Could not update that task.'
+        err instanceof ApiRequestError ? err.message : 'Could not clear completed groceries.'
       setErrorMessage(msg)
-    } finally {
-      setPendingTaskIds((prev) => {
-        const next = new Set(prev)
-        next.delete(task.id)
-        return next
-      })
     }
-  }, [])
+  }, [activeProfileId])
 
   const handleUpdateReminder = useCallback(
     async (taskId: number, reminderAt: string | null) => {
@@ -675,6 +1092,19 @@ export default function App() {
     }
   }, [activeProfileId, playAudioSegments])
 
+  // Invite join flow (/join/<token>) takes precedence before normal boot
+  if (joinToken) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <FamilyJoinPage
+          token={joinToken}
+          onJoined={handleJoinedFamily}
+          onCancelToHome={handleExitJoin}
+        />
+      </MotionConfig>
+    )
+  }
+
   // Boot loading / offline states
   if (bootState === 'loading') {
     return (
@@ -782,6 +1212,14 @@ export default function App() {
 
             {activeProfile ? (
               <div className="identity-meta-row">
+                {currentMember && (
+                  <span className="identity-chip is-member-identity">
+                    <UserCheck size={12} strokeWidth={2} />
+                    <span>
+                      You are {currentMember.name} · {FAMILY_ROLE_LABELS[currentMember.role]}
+                    </span>
+                  </span>
+                )}
                 <span className="identity-chip">
                   <Globe size={12} strokeWidth={2} />
                   <span>{languageLabel}</span>
@@ -873,9 +1311,12 @@ export default function App() {
             <AdminPanel
               profiles={profiles}
               activeProfileId={activeProfileId}
+              currentMemberId={currentMember?.id ?? null}
               onProfilesChanged={(nextList) => setProfiles(nextList)}
-              onMakeActive={lockToProfile}
+              onMakeActive={(id) => lockToProfile(id, null)}
               onActiveProfileDeleted={handleActiveProfileDeleted}
+              onFamilyMembersChanged={handleFamilyMembersChanged}
+              onSelectDeviceMember={handleSelectDeviceMember}
               onPlayConfirmationAudio={(b64, mime) => {
                 void playBase64Audio(b64, mime, 'confirmation')
               }}
@@ -901,7 +1342,85 @@ export default function App() {
                 </div>
               )}
 
-              {/* 1. Morning briefing first */}
+              {joinWelcomeToast && (
+                <div className="status-banner" role="status">
+                  <Check size={15} strokeWidth={2.2} />
+                  <span style={{ flex: 1 }}>{joinWelcomeToast}</span>
+                  <button
+                    type="button"
+                    className="banner-dismiss"
+                    onClick={() => setJoinWelcomeToast(null)}
+                    aria-label="Dismiss welcome message"
+                  >
+                    <X size={15} strokeWidth={2} />
+                  </button>
+                </div>
+              )}
+
+              {/* Family targeted notification toasts + tab-open reminder status */}
+              {isFamilySpace && currentMember && (
+                <section className="family-alerts-bar" aria-label="Your family alerts">
+                  <div className="family-alerts-meta">
+                    <span className="family-alerts-note">
+                      <Bell size={12} strokeWidth={2} />
+                      <span>
+                        Reminders for {currentMember.name} arrive while this browser tab is open.
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      className={`translate-toggle-btn ${speakAlerts ? 'is-active' : ''}`}
+                      onClick={toggleSpeakAlerts}
+                      aria-pressed={speakAlerts}
+                    >
+                      {speakAlerts ? (
+                        <Volume2 size={12} strokeWidth={2} />
+                      ) : (
+                        <VolumeX size={12} strokeWidth={2} />
+                      )}
+                      <span>{speakAlerts ? 'Speak alerts: on' : 'Speak alerts: off'}</span>
+                    </button>
+                  </div>
+
+                  {unreadNotifications.length > 0 && (
+                    <div className="family-toast-stack" role="status" aria-live="polite">
+                      {unreadNotifications.slice(0, 4).map((notif) => (
+                        <div key={notif.id} className="family-toast">
+                          <button
+                            type="button"
+                            className="family-toast-btn"
+                            onClick={() => void handleFocusNotificationTask(notif)}
+                          >
+                            <BellRing size={14} strokeWidth={2} className="briefing-icon" />
+                            <span className="family-toast-text">{notif.message}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="replay-chip"
+                            onClick={() => void handleMarkNotificationRead(notif.id)}
+                          >
+                            <Check size={12} strokeWidth={2.3} />
+                            <span>Mark read</span>
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {/* Family member filter chips row (before Morning briefing in Family spaces) */}
+              {isFamilySpace && (
+                <FamilyMembersBar
+                  members={familyMembers}
+                  tasks={tasks}
+                  selectedMemberId={selectedMemberFilterId}
+                  currentMemberId={currentMember?.id ?? null}
+                  onSelectMember={setSelectedMemberFilterId}
+                />
+              )}
+
+              {/* 1. Morning briefing */}
               <BriefingPanel
                 profile={activeProfile}
                 briefing={briefingData}
@@ -990,6 +1509,9 @@ export default function App() {
                 profileId={activeProfile.id}
                 profileKind={activeProfile.kind}
                 businessType={activeProfile.business_type}
+                familyMembers={isFamilySpace ? familyMembers : []}
+                pendingFamilyProposal={isFamilySpace ? pendingFamilyProposal : null}
+                isConfirmingFamilyProposal={isConfirmingFamilyProposal}
                 isRecording={isRecording}
                 isProcessing={isProcessing}
                 elapsedMs={elapsedMs}
@@ -1004,6 +1526,7 @@ export default function App() {
                         fallbackUsed: lastCapture.fallbackUsed,
                         ttsWarning: lastCapture.ttsWarning,
                         intentLabel: lastCapture.intentLabel,
+                        unmatchedAssignees: lastCapture.unmatchedAssignees,
                         source: lastCapture.source,
                       }
                     : null
@@ -1018,6 +1541,8 @@ export default function App() {
                 onStopRecording={stopRecording}
                 onSubmitText={handleSubmitText}
                 onDocumentSaved={handleDocumentSaved}
+                onConfirmFamilyProposal={handleConfirmFamilyProposal}
+                onCancelFamilyProposal={handleCancelFamilyProposal}
                 onReplayConfirmation={() => {
                   if (!lastCapture?.audioBase64) return
                   if (activeAudioKind === 'confirmation') {
@@ -1039,12 +1564,32 @@ export default function App() {
                 script={activeProfile.script}
                 spaceName={activeProfile.name}
                 tasks={tasks}
+                isFamilySpace={isFamilySpace}
+                familyMembers={isFamilySpace ? familyMembers : []}
+                currentMemberId={isFamilySpace ? activeMemberId : null}
+                selectedMemberId={isFamilySpace ? selectedMemberFilterId : null}
+                highlightedTaskId={highlightedTaskId}
                 isLoading={isLoadingTasks}
                 pendingTaskIds={pendingTaskIds}
                 onToggleDone={(task) => void handleToggleDone(task)}
                 onUpdateReminder={handleUpdateReminder}
                 onDeleteTask={(id) => void handleDeleteTask(id)}
+                onMarkCantDo={handleMarkCantDo}
+                onClaimTask={handleClaimTask}
               />
+
+              {/* 4. Grocery checklist below board for Family spaces */}
+              {isFamilySpace && (
+                <GroceryPanel
+                  spaceName={activeProfile.name}
+                  items={groceryItems}
+                  isLoading={isLoadingGrocery}
+                  onAddItem={handleAddGrocery}
+                  onToggleDone={handleToggleGroceryDone}
+                  onDeleteItem={handleDeleteGrocery}
+                  onClearDone={handleClearDoneGroceries}
+                />
+              )}
 
               {/* 4. Khata below board for business spaces */}
               {activeProfile.kind === 'business' && (

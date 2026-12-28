@@ -6,21 +6,24 @@ import {
   Check,
   Clock,
   Flag,
+  Hand,
   Inbox,
   Languages,
   Loader2,
+  Repeat,
   Sunrise,
   Trash2,
   X,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { ApiRequestError, translateText } from '../api'
-import type { LanguageMix, ScriptMode, Task, WhenBucket } from '../types'
+import type { FamilyMember, LanguageMix, ScriptMode, Task, WhenBucket } from '../types'
 import {
   formatReminderLabel,
   isoToIstDatetimeLocal,
   istDatetimeLocalToIso,
 } from '../utils/time'
+import { getMemberInitials } from '../utils/family'
 
 interface TaskTranslationState {
   open: boolean
@@ -38,11 +41,18 @@ interface TaskBoardProps {
   script: ScriptMode
   spaceName: string
   tasks: Task[]
+  isFamilySpace?: boolean
+  familyMembers?: FamilyMember[]
+  currentMemberId?: number | null
+  selectedMemberId?: number | null
+  highlightedTaskId?: number | null
   isLoading: boolean
   pendingTaskIds: Set<number>
   onToggleDone: (task: Task) => void
   onUpdateReminder: (taskId: number, reminderAt: string | null) => Promise<void>
   onDeleteTask: (taskId: number) => void
+  onMarkCantDo?: (task: Task) => Promise<void>
+  onClaimTask?: (task: Task) => Promise<void>
 }
 
 const COLUMNS: ReadonlyArray<{
@@ -89,7 +99,13 @@ function tasksForColumn(tasks: Task[], bucket: WhenBucket): Task[] {
       return b.id - a.id
     })
   }
-  return tasks.filter((t) => t.when === bucket && !(!t.done && t.overdue))
+  if (bucket === 'tomorrow') {
+    return tasks.filter((t) => t.when === 'tomorrow' && !(!t.done && t.overdue))
+  }
+  // 'later' catches 'later' plus any non-standard bucket defensively so tasks never vanish
+  return tasks.filter(
+    (t) => t.when !== 'today' && t.when !== 'tomorrow' && !(!t.done && t.overdue),
+  )
 }
 
 export function TaskBoard({
@@ -98,16 +114,30 @@ export function TaskBoard({
   script,
   spaceName,
   tasks,
+  isFamilySpace = false,
+  familyMembers = [],
+  currentMemberId = null,
+  selectedMemberId = null,
+  highlightedTaskId = null,
   isLoading,
   pendingTaskIds,
   onToggleDone,
   onUpdateReminder,
   onDeleteTask,
+  onMarkCantDo,
+  onClaimTask,
 }: TaskBoardProps) {
   const [editingReminderId, setEditingReminderId] = useState<number | null>(null)
   const [draftReminderLocal, setDraftReminderLocal] = useState('')
   const [taskTranslations, setTaskTranslations] = useState<Record<string, TaskTranslationState>>({})
-  const boardIsCompletelyEmpty = !isLoading && tasks.length === 0
+
+  const memberById = new Map<number, FamilyMember>(familyMembers.map((m) => [m.id, m]))
+  const visibleTasks =
+    selectedMemberId !== null
+      ? tasks.filter((t) => t.assignee_member_id === selectedMemberId)
+      : tasks
+  const selectedMember = selectedMemberId !== null ? memberById.get(selectedMemberId) : null
+  const boardIsCompletelyEmpty = !isLoading && visibleTasks.length === 0
 
   async function handleToggleTaskTranslate(task: Task, cacheKey: string) {
     const existing = taskTranslations[cacheKey]
@@ -185,7 +215,7 @@ export function TaskBoard({
   return (
     <section className="board-grid" aria-label="Task board">
       {COLUMNS.map((col) => {
-        const columnTasks = tasksForColumn(tasks, col.key)
+        const columnTasks = tasksForColumn(visibleTasks, col.key)
         const openCount = columnTasks.filter((t) => !t.done).length
 
         return (
@@ -211,7 +241,9 @@ export function TaskBoard({
               <div className="column-empty">
                 <p className="column-empty-title">
                   {col.key === 'today' && boardIsCompletelyEmpty
-                    ? `No tasks yet for ${spaceName} — just rambl.`
+                    ? selectedMember
+                      ? `No tasks assigned to ${selectedMember.name} yet.`
+                      : `No tasks yet for ${spaceName} — just rambl.`
                     : col.emptyTitle}
                 </p>
                 <p className="column-empty-hint">{col.emptyCue}</p>
@@ -223,18 +255,41 @@ export function TaskBoard({
                     const isBusy = pendingTaskIds.has(task.id)
                     const isEditingReminder = editingReminderId === task.id
                     const isOverdue = !task.done && task.overdue
+                    const isHighlighted = highlightedTaskId === task.id
+                    const assignee =
+                      task.assignee_member_id !== null
+                        ? (memberById.get(task.assignee_member_id) ?? null)
+                        : null
+                    const assignedBy =
+                      task.assigned_by_member_id !== null
+                        ? (memberById.get(task.assigned_by_member_id) ?? null)
+                        : null
+                    const isAssignedToMe =
+                      isFamilySpace &&
+                      !task.done &&
+                      currentMemberId !== null &&
+                      task.assignee_member_id === currentMemberId
+                    const canClaimUnassigned =
+                      isFamilySpace &&
+                      !task.done &&
+                      currentMemberId !== null &&
+                      task.assignee_member_id === null
+                    const hasRecurrence = task.recurrence && task.recurrence !== 'none'
                     const trKey = `${profileId}:${languageMix}:${script}:${task.id}:${task.title}`
                     const tr = taskTranslations[trKey]
 
                     return (
                       <motion.li
                         key={task.id}
+                        id={`task-card-${task.id}`}
                         layout
                         initial={{ opacity: 0, y: 8 }}
                         animate={{ opacity: 1, y: 0 }}
                         exit={{ opacity: 0, scale: 0.97 }}
                         transition={{ duration: 0.18, ease: 'easeOut' }}
                         className={`task-card ${task.done ? 'is-done' : ''} ${
+                          isHighlighted ? 'is-highlighted' : ''
+                        } ${
                           isOverdue ? 'is-overdue' : task.priority === 'high' && !task.done ? 'is-high' : ''
                         }`}
                       >
@@ -276,12 +331,37 @@ export function TaskBoard({
                             </div>
                           )}
 
-                          {(isOverdue || task.priority === 'high' || task.reminder_at || task.due_hint) && (
+                          {(isOverdue ||
+                            task.priority === 'high' ||
+                            task.reminder_at ||
+                            task.due_hint ||
+                            assignee ||
+                            assignedBy ||
+                            hasRecurrence) && (
                             <div className="task-tags">
+                              {assignee && (
+                                <span className="assignee-chip">
+                                  <span className="assignee-avatar" aria-hidden="true">
+                                    {getMemberInitials(assignee.name)}
+                                  </span>
+                                  <span>{assignee.name}</span>
+                                </span>
+                              )}
+                              {assignedBy && (
+                                <span className="assigned-by-meta">
+                                  Assigned by {assignedBy.name}
+                                </span>
+                              )}
                               {isOverdue && (
                                 <span className="overdue-marker">
                                   <AlertTriangle size={11} strokeWidth={2.2} />
                                   <span>Overdue</span>
+                                </span>
+                              )}
+                              {hasRecurrence && (
+                                <span className="recurrence-meta">
+                                  <Repeat size={11} strokeWidth={2.1} />
+                                  <span>{task.recurrence}</span>
                                 </span>
                               )}
                               {task.priority === 'high' && (
@@ -301,6 +381,45 @@ export function TaskBoard({
                                   <Clock size={11} strokeWidth={2} />
                                   <span>{task.due_hint}</span>
                                 </span>
+                              )}
+                            </div>
+                          )}
+
+                          {(isAssignedToMe || canClaimUnassigned) && (
+                            <div className="task-family-actions">
+                              {isAssignedToMe && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="task-action-pill is-primary"
+                                    onClick={() => onToggleDone(task)}
+                                    disabled={isBusy}
+                                  >
+                                    <Check size={11} strokeWidth={2.5} />
+                                    <span>Done</span>
+                                  </button>
+                                  {onMarkCantDo && (
+                                    <button
+                                      type="button"
+                                      className="task-action-pill"
+                                      onClick={() => void onMarkCantDo(task)}
+                                      disabled={isBusy}
+                                    >
+                                      <span>Can&apos;t do</span>
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                              {canClaimUnassigned && onClaimTask && (
+                                <button
+                                  type="button"
+                                  className="task-action-pill"
+                                  onClick={() => void onClaimTask(task)}
+                                  disabled={isBusy}
+                                >
+                                  <Hand size={11} strokeWidth={2.1} />
+                                  <span>I&apos;ll do it</span>
+                                </button>
                               )}
                             </div>
                           )}

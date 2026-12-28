@@ -59,6 +59,7 @@ class Settings:
     enable_translate: bool = True
     enable_doc_ai: bool = True
     enable_prism: bool = True
+    enable_family: bool = True
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -77,6 +78,7 @@ class Settings:
             enable_translate=_parse_bool_env("RAMBL_ENABLE_TRANSLATE", True),
             enable_doc_ai=_parse_bool_env("RAMBL_ENABLE_DOC_AI", True),
             enable_prism=_parse_bool_env("RAMBL_ENABLE_PRISM", True),
+            enable_family=_parse_bool_env("RAMBL_ENABLE_FAMILY", True),
         )
 
     @property

@@ -702,6 +702,17 @@ export function OnboardingFlow({
                   <dt>Briefing time</dt>
                   <dd>{proposal.proposed.briefing_time ? `${proposal.proposed.briefing_time} IST` : '—'}</dd>
                 </div>
+                {proposal.proposed.proposed_members &&
+                  proposal.proposed.proposed_members.length > 0 && (
+                    <div>
+                      <dt>Family members</dt>
+                      <dd>
+                        {proposal.proposed.proposed_members
+                          .map((m) => `${m.name} (${m.role})`)
+                          .join(', ')}
+                      </dd>
+                    </div>
+                  )}
               </dl>
 
               <p className="proposal-confirm-caption">{proposal.confirmation_text}</p>

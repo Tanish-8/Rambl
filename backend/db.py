@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import secrets
 import sqlite3
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -13,10 +15,20 @@ from typing import Any
 from backend.languages import get_language_spec, get_template_pack
 from backend.schemas import (
     DEFAULT_PROFILE_ID,
+    MAX_FAMILY_MEMBERS,
+    MAX_GROCERY_QTY_LEN,
+    ExtractedGroceryItem,
     ExtractedLedgerEntry,
     ExtractedTask,
+    FamilyInviteCreateResponse,
+    FamilyInviteStatusResponse,
+    FamilyMemberCreateRequest,
+    FamilyMemberOut,
+    FamilyMemberUpdateRequest,
+    GroceryItemOut,
     LedgerEntryOut,
     LedgerSummary,
+    MemberNotificationOut,
     PartyBalance,
     ProfileCreateRequest,
     ProfileOut,
@@ -25,7 +37,20 @@ from backend.schemas import (
     derive_profile_slug,
     infer_briefing_kind,
 )
-from backend.time_utils import is_task_overdue, now_ist, parse_iso_ist
+from backend.time_utils import (
+    RecurrenceType,
+    compute_next_occurrence,
+    is_task_overdue,
+    now_ist,
+    parse_iso_ist,
+)
+
+INVITE_TTL_DAYS = 7
+INVITE_MAX_USES = 12
+
+
+class MemberAlreadyClaimedError(RuntimeError):
+    """Raised when an invite join attempts to claim a member already joined on another device."""
 
 
 @contextmanager
@@ -85,12 +110,37 @@ def _row_to_profile(row: sqlite3.Row) -> ProfileOut:
     )
 
 
-def _row_to_task(row: sqlite3.Row, reference_now: datetime | None = None) -> TaskOut:
+def _row_to_task(
+    row: sqlite3.Row,
+    reference_now: datetime | None = None,
+    *,
+    next_occurrence_id: int | None = None,
+) -> TaskOut:
     when = row["when_bucket"]
     done = bool(row["done"])
     created_at = str(row["created_at"])
     reminder_at = str(row["reminder_at"]) if row["reminder_at"] is not None else None
     profile_id = str(row["profile_id"]) if row["profile_id"] is not None else DEFAULT_PROFILE_ID
+    row_keys = set(row.keys())
+    assignee_id = (
+        int(row["assignee_member_id"])
+        if "assignee_member_id" in row_keys and row["assignee_member_id"] is not None
+        else None
+    )
+    assigned_by_id = (
+        int(row["assigned_by_member_id"])
+        if "assigned_by_member_id" in row_keys and row["assigned_by_member_id"] is not None
+        else None
+    )
+    completed_by_id = (
+        int(row["completed_by_member_id"])
+        if "completed_by_member_id" in row_keys and row["completed_by_member_id"] is not None
+        else None
+    )
+    raw_rec = str(row["recurrence"] or "none") if "recurrence" in row_keys else "none"
+    recurrence: RecurrenceType = (
+        raw_rec if raw_rec in ("none", "daily", "weekly", "monthly") else "none"  # type: ignore[assignment]
+    )
     return TaskOut(
         id=int(row["id"]),
         title=str(row["title"]),
@@ -108,6 +158,59 @@ def _row_to_task(row: sqlite3.Row, reference_now: datetime | None = None) -> Tas
             reminder_at=reminder_at,
             reference_now=reference_now,
         ),
+        assignee_member_id=assignee_id,
+        assigned_by_member_id=assigned_by_id,
+        completed_by_member_id=completed_by_id,
+        recurrence=recurrence,
+        next_occurrence_id=next_occurrence_id,
+    )
+
+
+def _row_to_member(row: sqlite3.Row) -> FamilyMemberOut:
+    raw_lang = str(row["language_mix"]) if row["language_mix"] is not None else None
+    resolved_lang = get_language_spec(raw_lang).language_mix if raw_lang else None
+    row_keys = set(row.keys())
+    claimed_at = (
+        str(row["claimed_at"])
+        if "claimed_at" in row_keys and row["claimed_at"] is not None
+        else None
+    )
+    return FamilyMemberOut(
+        id=int(row["id"]),
+        profile_id=str(row["profile_id"]),
+        name=str(row["name"]),
+        role=row["role"],
+        language_mix=resolved_lang,
+        created_at=str(row["created_at"]),
+        claimed=claimed_at is not None,
+        claimed_at=claimed_at,
+    )
+
+
+def _row_to_grocery(row: sqlite3.Row) -> GroceryItemOut:
+    return GroceryItemOut(
+        id=int(row["id"]),
+        profile_id=str(row["profile_id"]),
+        name=str(row["name"]),
+        quantity_text=str(row["quantity_text"]) if row["quantity_text"] is not None else None,
+        added_by_member_id=(
+            int(row["added_by_member_id"]) if row["added_by_member_id"] is not None else None
+        ),
+        done=bool(row["done"]),
+        created_at=str(row["created_at"]),
+    )
+
+
+def _row_to_notification(row: sqlite3.Row) -> MemberNotificationOut:
+    return MemberNotificationOut(
+        id=int(row["id"]),
+        profile_id=str(row["profile_id"]),
+        member_id=int(row["member_id"]),
+        task_id=int(row["task_id"]) if row["task_id"] is not None else None,
+        kind=row["kind"],
+        message=str(row["message"]),
+        created_at=str(row["created_at"]),
+        read_at=str(row["read_at"]) if row["read_at"] is not None else None,
     )
 
 
@@ -302,11 +405,147 @@ def _seed_default_profiles(conn: sqlite3.Connection) -> None:
     )
 
 
+def _create_family_members_table_sql(table_name: str = "family_members") -> str:
+    return f"""
+        CREATE TABLE IF NOT EXISTS {table_name} (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            profile_id TEXT NOT NULL REFERENCES profiles(id),
+            name TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'other' CHECK (
+                role IN (
+                    'dad', 'mom', 'son', 'daughter',
+                    'parent', 'child', 'spouse', 'sibling', 'other'
+                )
+            ),
+            language_mix TEXT,
+            created_at TEXT NOT NULL,
+            claimed_at TEXT,
+            claimed_device_hash TEXT
+        )
+    """
+
+
+def _migrate_family_members_table(conn: sqlite3.Connection) -> None:
+    """Idempotently expand family_members roles and claim-guard columns without losing rows."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'family_members'"
+    ).fetchone()
+    if row is None:
+        conn.execute(_create_family_members_table_sql("family_members"))
+        return
+
+    existing_sql = str(row["sql"] or "")
+    existing_cols = {
+        str(col["name"]) for col in conn.execute("PRAGMA table_info(family_members)").fetchall()
+    }
+    if "'dad'" not in existing_sql:
+        existing_rows = conn.execute("SELECT * FROM family_members").fetchall()
+        conn.execute("PRAGMA foreign_keys=OFF;")
+        try:
+            conn.execute("DROP TABLE IF EXISTS family_members_v8_tmp")
+            conn.execute(_create_family_members_table_sql("family_members_v8_tmp"))
+            for old in existing_rows:
+                old_dict = dict(old)
+                conn.execute(
+                    """
+                    INSERT INTO family_members_v8_tmp (
+                        id, profile_id, name, role, language_mix, created_at,
+                        claimed_at, claimed_device_hash
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        int(old_dict["id"]),
+                        str(old_dict["profile_id"]),
+                        str(old_dict["name"]),
+                        str(old_dict["role"]),
+                        old_dict.get("language_mix"),
+                        str(old_dict["created_at"]),
+                        old_dict.get("claimed_at"),
+                        old_dict.get("claimed_device_hash"),
+                    ),
+                )
+            conn.execute("DROP TABLE family_members")
+            conn.execute("ALTER TABLE family_members_v8_tmp RENAME TO family_members")
+        finally:
+            conn.execute("PRAGMA foreign_keys=ON;")
+        return
+
+    if "claimed_at" not in existing_cols:
+        conn.execute("ALTER TABLE family_members ADD COLUMN claimed_at TEXT")
+    if "claimed_device_hash" not in existing_cols:
+        conn.execute("ALTER TABLE family_members ADD COLUMN claimed_device_hash TEXT")
+
+
+def _create_member_notifications_table_sql(table_name: str = "member_notifications") -> str:
+    return f"""
+        CREATE TABLE IF NOT EXISTS {table_name} (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            profile_id TEXT NOT NULL REFERENCES profiles(id),
+            member_id INTEGER NOT NULL REFERENCES family_members(id),
+            task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+            kind TEXT NOT NULL CHECK (
+                kind IN ('assigned', 'reminder_due', 'completed', 'cant_do', 'claimed')
+            ),
+            message TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            read_at TEXT
+        )
+    """
+
+
+def _migrate_member_notifications_table(conn: sqlite3.Connection) -> None:
+    """Idempotently expand member_notifications kind CHECK constraint without losing rows."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'member_notifications'"
+    ).fetchone()
+    if row is None:
+        conn.execute(_create_member_notifications_table_sql("member_notifications"))
+        return
+
+    existing_sql = str(row["sql"] or "")
+    if "'cant_do'" in existing_sql:
+        return
+
+    existing_rows = conn.execute(
+        "SELECT id, profile_id, member_id, task_id, kind, message, created_at, read_at "
+        "FROM member_notifications"
+    ).fetchall()
+    conn.execute("PRAGMA foreign_keys=OFF;")
+    try:
+        conn.execute("DROP TABLE IF EXISTS member_notifications_v9_tmp")
+        conn.execute(_create_member_notifications_table_sql("member_notifications_v9_tmp"))
+        for old in existing_rows:
+            conn.execute(
+                """
+                INSERT INTO member_notifications_v9_tmp (
+                    id, profile_id, member_id, task_id, kind, message, created_at, read_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(old["id"]),
+                    str(old["profile_id"]),
+                    int(old["member_id"]),
+                    old["task_id"],
+                    str(old["kind"]),
+                    str(old["message"]),
+                    str(old["created_at"]),
+                    old["read_at"],
+                ),
+            )
+        conn.execute("DROP TABLE member_notifications")
+        conn.execute("ALTER TABLE member_notifications_v9_tmp RENAME TO member_notifications")
+    finally:
+        conn.execute("PRAGMA foreign_keys=ON;")
+
+
 def init_db(db_path: Path) -> None:
     """Create tables and run idempotent migrations preserving existing tasks, profiles, & ledger."""
     with _connect(db_path) as conn:
         _migrate_profiles_table(conn)
         _seed_default_profiles(conn)
+        _migrate_family_members_table(conn)
 
         conn.execute(
             """
@@ -319,7 +558,11 @@ def init_db(db_path: Path) -> None:
                 done INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1)),
                 created_at TEXT NOT NULL,
                 profile_id TEXT REFERENCES profiles(id),
-                reminder_at TEXT
+                reminder_at TEXT,
+                assignee_member_id INTEGER REFERENCES family_members(id),
+                assigned_by_member_id INTEGER REFERENCES family_members(id),
+                completed_by_member_id INTEGER REFERENCES family_members(id),
+                recurrence TEXT NOT NULL DEFAULT 'none'
             )
             """
         )
@@ -331,11 +574,59 @@ def init_db(db_path: Path) -> None:
             conn.execute("ALTER TABLE tasks ADD COLUMN profile_id TEXT REFERENCES profiles(id)")
         if "reminder_at" not in existing_cols:
             conn.execute("ALTER TABLE tasks ADD COLUMN reminder_at TEXT")
+        if "assignee_member_id" not in existing_cols:
+            conn.execute(
+                "ALTER TABLE tasks ADD COLUMN assignee_member_id INTEGER "
+                "REFERENCES family_members(id)"
+            )
+        if "assigned_by_member_id" not in existing_cols:
+            conn.execute(
+                "ALTER TABLE tasks ADD COLUMN assigned_by_member_id INTEGER "
+                "REFERENCES family_members(id)"
+            )
+        if "completed_by_member_id" not in existing_cols:
+            conn.execute(
+                "ALTER TABLE tasks ADD COLUMN completed_by_member_id INTEGER "
+                "REFERENCES family_members(id)"
+            )
+        if "recurrence" not in existing_cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN recurrence TEXT NOT NULL DEFAULT 'none'")
 
         conn.execute(
             "UPDATE tasks SET profile_id = ? WHERE profile_id IS NULL",
             (DEFAULT_PROFILE_ID,),
         )
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS grocery_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id TEXT NOT NULL REFERENCES profiles(id),
+                name TEXT NOT NULL,
+                quantity_text TEXT,
+                added_by_member_id INTEGER REFERENCES family_members(id),
+                done INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1)),
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS family_invites (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id TEXT NOT NULL REFERENCES profiles(id),
+                token_hash TEXT NOT NULL UNIQUE,
+                expires_at TEXT NOT NULL,
+                revoked INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0, 1)),
+                max_uses INTEGER NOT NULL DEFAULT 12,
+                uses_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+
+        _migrate_member_notifications_table(conn)
 
         conn.execute(
             """
@@ -587,12 +878,30 @@ def delete_profile(db_path: Path, profile_id: str, *, force: bool = False) -> st
                 "SELECT COUNT(*) FROM ledger_entries WHERE profile_id = ?", (profile_id,)
             ).fetchone()[0]
         )
-        if (task_count > 0 or ledger_count > 0) and not force:
+        member_count = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM family_members WHERE profile_id = ?", (profile_id,)
+            ).fetchone()[0]
+        )
+        grocery_count = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM grocery_items WHERE profile_id = ?", (profile_id,)
+            ).fetchone()[0]
+        )
+        if (task_count > 0 or ledger_count > 0 or member_count > 0 or grocery_count > 0) and (
+            not force
+        ):
             return "has_data"
 
         if force:
+            conn.execute("DELETE FROM member_notifications WHERE profile_id = ?", (profile_id,))
+            conn.execute("DELETE FROM family_invites WHERE profile_id = ?", (profile_id,))
+            conn.execute("DELETE FROM grocery_items WHERE profile_id = ?", (profile_id,))
             conn.execute("DELETE FROM tasks WHERE profile_id = ?", (profile_id,))
+            conn.execute("DELETE FROM family_members WHERE profile_id = ?", (profile_id,))
             conn.execute("DELETE FROM ledger_entries WHERE profile_id = ?", (profile_id,))
+        else:
+            conn.execute("DELETE FROM family_invites WHERE profile_id = ?", (profile_id,))
 
         conn.execute("DELETE FROM profiles WHERE id = ?", (profile_id,))
     return "deleted"
@@ -605,14 +914,31 @@ def list_tasks(
     db_path: Path,
     profile_id: str | None = None,
     reference_now: datetime | None = None,
+    assignee_member_id: int | None = None,
 ) -> list[TaskOut]:
-    """Return tasks (optionally scoped to profile_id), overdue open items first."""
+    """Return tasks (optionally scoped to profile_id and/or assignee), overdue open items first."""
     with _connect(db_path) as conn:
-        if profile_id is not None:
+        if profile_id is not None and assignee_member_id is not None:
             rows = conn.execute(
                 """
                 SELECT id, title, when_bucket, due_hint, priority, done, created_at,
-                       profile_id, reminder_at
+                       profile_id, reminder_at, assignee_member_id, assigned_by_member_id,
+                       completed_by_member_id, recurrence
+                FROM tasks
+                WHERE profile_id = ? AND assignee_member_id = ?
+                ORDER BY
+                    done ASC,
+                    CASE priority WHEN 'high' THEN 0 ELSE 1 END ASC,
+                    id DESC
+                """,
+                (profile_id, assignee_member_id),
+            ).fetchall()
+        elif profile_id is not None:
+            rows = conn.execute(
+                """
+                SELECT id, title, when_bucket, due_hint, priority, done, created_at,
+                       profile_id, reminder_at, assignee_member_id, assigned_by_member_id,
+                       completed_by_member_id, recurrence
                 FROM tasks
                 WHERE profile_id = ?
                 ORDER BY
@@ -626,7 +952,8 @@ def list_tasks(
             rows = conn.execute(
                 """
                 SELECT id, title, when_bucket, due_hint, priority, done, created_at,
-                       profile_id, reminder_at
+                       profile_id, reminder_at, assignee_member_id, assigned_by_member_id,
+                       completed_by_member_id, recurrence
                 FROM tasks
                 ORDER BY
                     done ASC,
@@ -662,9 +989,10 @@ def insert_tasks(
                 """
                 INSERT INTO tasks (
                     title, when_bucket, due_hint, priority, done, created_at,
-                    profile_id, reminder_at
+                    profile_id, reminder_at, assignee_member_id, assigned_by_member_id,
+                    recurrence
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     task.title,
@@ -675,6 +1003,9 @@ def insert_tasks(
                     now_iso,
                     profile_id,
                     task.reminder_at,
+                    task.assignee_member_id,
+                    task.assigned_by_member_id,
+                    task.recurrence,
                 ),
             )
             task_id = int(cursor.lastrowid or 0)
@@ -696,6 +1027,10 @@ def insert_tasks(
                         reminder_at=task.reminder_at,
                         reference_now=reference_now,
                     ),
+                    assignee_member_id=task.assignee_member_id,
+                    assigned_by_member_id=task.assigned_by_member_id,
+                    completed_by_member_id=None,
+                    recurrence=task.recurrence,
                 )
             )
     return created
@@ -709,41 +1044,193 @@ def update_task(
     done: bool = False,
     update_reminder: bool = False,
     reminder_at: str | None = None,
+    update_assignee: bool = False,
+    assignee_member_id: int | None = None,
+    completed_by_member_id: int | None = None,
+    update_recurrence: bool = False,
+    recurrence: RecurrenceType = "none",
     reference_now: datetime | None = None,
 ) -> TaskOut | None:
-    """Update a task's done flag and/or reminder_at. Returns None if not found."""
+    """Update task fields, spawn next recurring occurrence on completion, and notify assigner."""
+    if not (update_done or update_reminder or update_assignee or update_recurrence):
+        return None
+
+    now_iso = (reference_now or datetime.now(UTC)).astimezone(UTC).isoformat()
+    next_occurrence_id: int | None = None
+
     with _connect(db_path) as conn:
-        if update_done and update_reminder:
-            cursor = conn.execute(
-                "UPDATE tasks SET done = ?, reminder_at = ? WHERE id = ?",
-                (1 if done else 0, reminder_at, task_id),
-            )
-        elif update_done:
-            cursor = conn.execute(
-                "UPDATE tasks SET done = ? WHERE id = ?",
-                (1 if done else 0, task_id),
-            )
-        elif update_reminder:
-            cursor = conn.execute(
-                "UPDATE tasks SET reminder_at = ? WHERE id = ?",
-                (reminder_at, task_id),
-            )
-        else:
-            return None
-
-        if cursor.rowcount == 0:
-            return None
-
-        row = conn.execute(
+        existing = conn.execute(
             """
             SELECT id, title, when_bucket, due_hint, priority, done, created_at,
-                   profile_id, reminder_at
+                   profile_id, reminder_at, assignee_member_id, assigned_by_member_id,
+                   completed_by_member_id, recurrence
             FROM tasks
             WHERE id = ?
             """,
             (task_id,),
         ).fetchone()
-    return _row_to_task(row, reference_now=reference_now) if row is not None else None
+        if existing is None:
+            return None
+
+        old_done = bool(existing["done"])
+        old_assignee = (
+            int(existing["assignee_member_id"])
+            if existing["assignee_member_id"] is not None
+            else None
+        )
+        assigned_by_id = (
+            int(existing["assigned_by_member_id"])
+            if existing["assigned_by_member_id"] is not None
+            else None
+        )
+        profile_id = str(existing["profile_id"] or DEFAULT_PROFILE_ID)
+
+        new_done = done if update_done else old_done
+        new_reminder = reminder_at if update_reminder else existing["reminder_at"]
+        new_assignee = assignee_member_id if update_assignee else old_assignee
+        new_recurrence: RecurrenceType = (
+            recurrence
+            if update_recurrence
+            else (
+                str(existing["recurrence"])
+                if existing["recurrence"] in ("none", "daily", "weekly", "monthly")
+                else "none"
+            )  # type: ignore[assignment]
+        )
+
+        # Validate new assignee belongs to the same profile if specified
+        if update_assignee and new_assignee is not None:
+            member_check = conn.execute(
+                "SELECT 1 FROM family_members WHERE id = ? AND profile_id = ?",
+                (new_assignee, profile_id),
+            ).fetchone()
+            if member_check is None:
+                raise ValueError("Assignee member not found in this space.")
+
+        new_completed_by: int | None = existing["completed_by_member_id"]
+        if update_done:
+            if new_done:
+                if completed_by_member_id is not None:
+                    comp_check = conn.execute(
+                        "SELECT 1 FROM family_members WHERE id = ? AND profile_id = ?",
+                        (completed_by_member_id, profile_id),
+                    ).fetchone()
+                    new_completed_by = completed_by_member_id if comp_check is not None else None
+                else:
+                    new_completed_by = old_assignee
+            else:
+                new_completed_by = None
+
+        conn.execute(
+            """
+            UPDATE tasks
+            SET done = ?,
+                reminder_at = ?,
+                assignee_member_id = ?,
+                completed_by_member_id = ?,
+                recurrence = ?
+            WHERE id = ?
+            """,
+            (
+                1 if new_done else 0,
+                new_reminder,
+                new_assignee,
+                new_completed_by,
+                new_recurrence,
+                task_id,
+            ),
+        )
+
+        # Reassignment notification for new assignee
+        if update_assignee and new_assignee is not None and new_assignee != old_assignee:
+            conn.execute(
+                """
+                INSERT INTO member_notifications (
+                    profile_id, member_id, task_id, kind, message, created_at, read_at
+                )
+                VALUES (?, ?, ?, 'assigned', ?, ?, NULL)
+                """,
+                (
+                    profile_id,
+                    new_assignee,
+                    task_id,
+                    f"Assigned to you: {existing['title']}"[:200],
+                    now_iso,
+                ),
+            )
+
+        # Transition from open -> done: notify assigner + create next occurrence if recurring
+        if update_done and (not old_done) and new_done:
+            if assigned_by_id is not None and assigned_by_id != new_completed_by:
+                completer_name = "A family member"
+                if new_completed_by is not None:
+                    comp_row = conn.execute(
+                        "SELECT name FROM family_members WHERE id = ? AND profile_id = ?",
+                        (new_completed_by, profile_id),
+                    ).fetchone()
+                    if comp_row is not None:
+                        completer_name = str(comp_row["name"])
+                conn.execute(
+                    """
+                    INSERT INTO member_notifications (
+                        profile_id, member_id, task_id, kind, message, created_at, read_at
+                    )
+                    VALUES (?, ?, ?, 'completed', ?, ?, NULL)
+                    """,
+                    (
+                        profile_id,
+                        assigned_by_id,
+                        task_id,
+                        f"{completer_name} completed: {existing['title']}"[:200],
+                        now_iso,
+                    ),
+                )
+
+            if new_recurrence != "none":
+                next_rem, next_when, next_hint = compute_next_occurrence(
+                    reminder_at=str(new_reminder) if new_reminder is not None else None,
+                    recurrence=new_recurrence,
+                    reference_now=reference_now,
+                )
+                next_cursor = conn.execute(
+                    """
+                    INSERT INTO tasks (
+                        title, when_bucket, due_hint, priority, done, created_at,
+                        profile_id, reminder_at, assignee_member_id, assigned_by_member_id,
+                        recurrence
+                    )
+                    VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(existing["title"]),
+                        next_when,
+                        next_hint,
+                        str(existing["priority"]),
+                        now_iso,
+                        profile_id,
+                        next_rem,
+                        new_assignee,
+                        assigned_by_id,
+                        new_recurrence,
+                    ),
+                )
+                next_occurrence_id = int(next_cursor.lastrowid or 0)
+
+        row = conn.execute(
+            """
+            SELECT id, title, when_bucket, due_hint, priority, done, created_at,
+                   profile_id, reminder_at, assignee_member_id, assigned_by_member_id,
+                   completed_by_member_id, recurrence
+            FROM tasks
+            WHERE id = ?
+            """,
+            (task_id,),
+        ).fetchone()
+    return (
+        _row_to_task(row, reference_now=reference_now, next_occurrence_id=next_occurrence_id)
+        if row is not None
+        else None
+    )
 
 
 def update_task_done(
@@ -767,6 +1254,148 @@ def delete_task(db_path: Path, task_id: int) -> bool:
     with _connect(db_path) as conn:
         cursor = conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
         return cursor.rowcount > 0
+
+
+def mark_task_cant_do(
+    db_path: Path,
+    *,
+    profile_id: str,
+    task_id: int,
+    actor_member_id: int,
+    reference_now: datetime | None = None,
+) -> TaskOut | None:
+    """Unassign a task when the assignee clicks 'Can't do' and notify the assigner."""
+    now_iso = (reference_now or datetime.now(UTC)).astimezone(UTC).isoformat()
+    with _connect(db_path) as conn:
+        existing = conn.execute(
+            """
+            SELECT id, title, when_bucket, due_hint, priority, done, created_at,
+                   profile_id, reminder_at, assignee_member_id, assigned_by_member_id,
+                   completed_by_member_id, recurrence
+            FROM tasks
+            WHERE id = ? AND profile_id = ?
+            """,
+            (task_id, profile_id),
+        ).fetchone()
+        if existing is None:
+            return None
+        if bool(existing["done"]):
+            raise ValueError("Task is already completed.")
+        if existing["assignee_member_id"] != actor_member_id:
+            raise ValueError("Only the assigned member can mark this task as can't do.")
+
+        actor_row = conn.execute(
+            "SELECT name FROM family_members WHERE id = ? AND profile_id = ?",
+            (actor_member_id, profile_id),
+        ).fetchone()
+        if actor_row is None:
+            raise ValueError("Family member not found in this space.")
+        actor_name = str(actor_row["name"])
+
+        conn.execute(
+            "UPDATE tasks SET assignee_member_id = NULL WHERE id = ? AND profile_id = ?",
+            (task_id, profile_id),
+        )
+
+        assigned_by_id = (
+            int(existing["assigned_by_member_id"])
+            if existing["assigned_by_member_id"] is not None
+            else None
+        )
+        if assigned_by_id is not None and assigned_by_id != actor_member_id:
+            msg = f"{actor_name} can't do: {existing['title']} — now unassigned"[:200]
+            conn.execute(
+                """
+                INSERT INTO member_notifications (
+                    profile_id, member_id, task_id, kind, message, created_at, read_at
+                )
+                VALUES (?, ?, ?, 'cant_do', ?, ?, NULL)
+                """,
+                (profile_id, assigned_by_id, task_id, msg, now_iso),
+            )
+
+        updated = conn.execute(
+            """
+            SELECT id, title, when_bucket, due_hint, priority, done, created_at,
+                   profile_id, reminder_at, assignee_member_id, assigned_by_member_id,
+                   completed_by_member_id, recurrence
+            FROM tasks
+            WHERE id = ?
+            """,
+            (task_id,),
+        ).fetchone()
+    return _row_to_task(updated, reference_now=reference_now) if updated is not None else None
+
+
+def claim_unassigned_task(
+    db_path: Path,
+    *,
+    profile_id: str,
+    task_id: int,
+    actor_member_id: int,
+    reference_now: datetime | None = None,
+) -> TaskOut | None:
+    """Claim an open unassigned family task for actor_member_id ('I'll do it')."""
+    now_iso = (reference_now or datetime.now(UTC)).astimezone(UTC).isoformat()
+    with _connect(db_path) as conn:
+        existing = conn.execute(
+            """
+            SELECT id, title, when_bucket, due_hint, priority, done, created_at,
+                   profile_id, reminder_at, assignee_member_id, assigned_by_member_id,
+                   completed_by_member_id, recurrence
+            FROM tasks
+            WHERE id = ? AND profile_id = ?
+            """,
+            (task_id, profile_id),
+        ).fetchone()
+        if existing is None:
+            return None
+        if bool(existing["done"]):
+            raise ValueError("Task is already completed.")
+        if existing["assignee_member_id"] is not None:
+            raise ValueError("This task is already assigned to a family member.")
+
+        actor_row = conn.execute(
+            "SELECT name FROM family_members WHERE id = ? AND profile_id = ?",
+            (actor_member_id, profile_id),
+        ).fetchone()
+        if actor_row is None:
+            raise ValueError("Family member not found in this space.")
+        actor_name = str(actor_row["name"])
+
+        conn.execute(
+            "UPDATE tasks SET assignee_member_id = ? WHERE id = ? AND profile_id = ?",
+            (actor_member_id, task_id, profile_id),
+        )
+
+        assigned_by_id = (
+            int(existing["assigned_by_member_id"])
+            if existing["assigned_by_member_id"] is not None
+            else None
+        )
+        if assigned_by_id is not None and assigned_by_id != actor_member_id:
+            msg = f"{actor_name} took: {existing['title']}"[:200]
+            conn.execute(
+                """
+                INSERT INTO member_notifications (
+                    profile_id, member_id, task_id, kind, message, created_at, read_at
+                )
+                VALUES (?, ?, ?, 'claimed', ?, ?, NULL)
+                """,
+                (profile_id, assigned_by_id, task_id, msg, now_iso),
+            )
+
+        updated = conn.execute(
+            """
+            SELECT id, title, when_bucket, due_hint, priority, done, created_at,
+                   profile_id, reminder_at, assignee_member_id, assigned_by_member_id,
+                   completed_by_member_id, recurrence
+            FROM tasks
+            WHERE id = ?
+            """,
+            (task_id,),
+        ).fetchone()
+    return _row_to_task(updated, reference_now=reference_now) if updated is not None else None
 
 
 # ---- Ledger (Khata) CRUD & Summary ----
@@ -980,3 +1609,793 @@ def set_translation_cache(
             """,
             (cache_key, translated_text, source_language_code, model_used, created_at),
         )
+
+
+# ---- Family Members CRUD ----
+
+
+def list_family_members(db_path: Path, profile_id: str) -> list[FamilyMemberOut]:
+    """List family members strictly scoped to profile_id."""
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT id, profile_id, name, role, language_mix, created_at, claimed_at
+            FROM family_members
+            WHERE profile_id = ?
+            ORDER BY id ASC
+            """,
+            (profile_id,),
+        ).fetchall()
+    return [_row_to_member(row) for row in rows]
+
+
+def get_family_member(db_path: Path, profile_id: str, member_id: int) -> FamilyMemberOut | None:
+    """Look up a family member strictly within profile_id."""
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT id, profile_id, name, role, language_mix, created_at, claimed_at
+            FROM family_members
+            WHERE id = ? AND profile_id = ?
+            """,
+            (member_id, profile_id),
+        ).fetchone()
+    return _row_to_member(row) if row is not None else None
+
+
+def create_family_member(db_path: Path, payload: FamilyMemberCreateRequest) -> FamilyMemberOut:
+    """Create a family member (max 12 per family space)."""
+    now_iso = datetime.now(UTC).isoformat()
+    with _connect(db_path) as conn:
+        count = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM family_members WHERE profile_id = ?",
+                (payload.profile_id,),
+            ).fetchone()[0]
+        )
+        if count >= MAX_FAMILY_MEMBERS:
+            raise ValueError(f"Maximum of {MAX_FAMILY_MEMBERS} family members reached.")
+
+        cursor = conn.execute(
+            """
+            INSERT INTO family_members (profile_id, name, role, language_mix, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                payload.profile_id,
+                payload.name,
+                payload.role,
+                payload.language_mix,
+                now_iso,
+            ),
+        )
+        member_id = int(cursor.lastrowid or 0)
+        row = conn.execute(
+            """
+            SELECT id, profile_id, name, role, language_mix, created_at, claimed_at
+            FROM family_members
+            WHERE id = ?
+            """,
+            (member_id,),
+        ).fetchone()
+    return _row_to_member(row)
+
+
+def update_family_member(
+    db_path: Path,
+    profile_id: str,
+    member_id: int,
+    payload: FamilyMemberUpdateRequest,
+) -> FamilyMemberOut | None:
+    """Update a family member strictly scoped to profile_id."""
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT id, profile_id, name, role, language_mix, created_at, claimed_at
+            FROM family_members
+            WHERE id = ? AND profile_id = ?
+            """,
+            (member_id, profile_id),
+        ).fetchone()
+        if row is None:
+            return None
+
+        fields = payload.model_fields_set
+        name = payload.name if ("name" in fields and payload.name) else str(row["name"])
+        role = payload.role if ("role" in fields and payload.role) else str(row["role"])
+        lang_mix = payload.language_mix if "language_mix" in fields else row["language_mix"]
+
+        conn.execute(
+            """
+            UPDATE family_members
+            SET name = ?, role = ?, language_mix = ?
+            WHERE id = ? AND profile_id = ?
+            """,
+            (name, role, lang_mix, member_id, profile_id),
+        )
+        updated = conn.execute(
+            """
+            SELECT id, profile_id, name, role, language_mix, created_at, claimed_at
+            FROM family_members
+            WHERE id = ? AND profile_id = ?
+            """,
+            (member_id, profile_id),
+        ).fetchone()
+    return _row_to_member(updated) if updated is not None else None
+
+
+def reset_family_member_claim(
+    db_path: Path, profile_id: str, member_id: int
+) -> FamilyMemberOut | None:
+    """Clear claimed_at and claimed_device_hash so another device can join as this member."""
+    with _connect(db_path) as conn:
+        cursor = conn.execute(
+            """
+            UPDATE family_members
+            SET claimed_at = NULL, claimed_device_hash = NULL
+            WHERE id = ? AND profile_id = ?
+            """,
+            (member_id, profile_id),
+        )
+        if cursor.rowcount == 0:
+            return None
+        row = conn.execute(
+            """
+            SELECT id, profile_id, name, role, language_mix, created_at, claimed_at
+            FROM family_members
+            WHERE id = ? AND profile_id = ?
+            """,
+            (member_id, profile_id),
+        ).fetchone()
+    return _row_to_member(row) if row is not None else None
+
+
+def delete_family_member(db_path: Path, profile_id: str, member_id: int) -> bool:
+    """Delete a family member, unassigning their tasks cleanly (never deleting tasks)."""
+    with _connect(db_path) as conn:
+        exists = conn.execute(
+            "SELECT 1 FROM family_members WHERE id = ? AND profile_id = ?",
+            (member_id, profile_id),
+        ).fetchone()
+        if exists is None:
+            return False
+
+        conn.execute(
+            "UPDATE tasks SET assignee_member_id = NULL WHERE assignee_member_id = ? "
+            "AND profile_id = ?",
+            (member_id, profile_id),
+        )
+        conn.execute(
+            "UPDATE tasks SET assigned_by_member_id = NULL WHERE assigned_by_member_id = ? "
+            "AND profile_id = ?",
+            (member_id, profile_id),
+        )
+        conn.execute(
+            "UPDATE tasks SET completed_by_member_id = NULL WHERE completed_by_member_id = ? "
+            "AND profile_id = ?",
+            (member_id, profile_id),
+        )
+        conn.execute(
+            "UPDATE grocery_items SET added_by_member_id = NULL WHERE added_by_member_id = ? "
+            "AND profile_id = ?",
+            (member_id, profile_id),
+        )
+        conn.execute(
+            "DELETE FROM member_notifications WHERE member_id = ? AND profile_id = ?",
+            (member_id, profile_id),
+        )
+        cursor = conn.execute(
+            "DELETE FROM family_members WHERE id = ? AND profile_id = ?",
+            (member_id, profile_id),
+        )
+        return cursor.rowcount > 0
+
+
+# ---- Shared Family Grocery List ----
+
+
+def _merge_quantity_text(existing: str | None, incoming: str | None) -> str | None:
+    old = (existing or "").strip()
+    new = (incoming or "").strip()
+    if not old:
+        return new[:MAX_GROCERY_QTY_LEN] or None
+    if not new:
+        return old[:MAX_GROCERY_QTY_LEN] or None
+    if new.lower() in old.lower():
+        return old[:MAX_GROCERY_QTY_LEN]
+    return f"{old} + {new}"[:MAX_GROCERY_QTY_LEN]
+
+
+def list_grocery_items(db_path: Path, profile_id: str) -> list[GroceryItemOut]:
+    """List grocery items strictly scoped to profile_id, open items first."""
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT id, profile_id, name, quantity_text, added_by_member_id, done, created_at
+            FROM grocery_items
+            WHERE profile_id = ?
+            ORDER BY done ASC, id DESC
+            """,
+            (profile_id,),
+        ).fetchall()
+    return [_row_to_grocery(row) for row in rows]
+
+
+def add_or_merge_grocery_items(
+    db_path: Path,
+    profile_id: str,
+    items: Sequence[ExtractedGroceryItem],
+    *,
+    added_by_member_id: int | None = None,
+) -> list[GroceryItemOut]:
+    """Insert grocery items or merge quantity_text onto matching active (done=0) item."""
+    now_iso = datetime.now(UTC).isoformat()
+    results: list[GroceryItemOut] = []
+    with _connect(db_path) as conn:
+        valid_adder: int | None = None
+        if added_by_member_id is not None:
+            chk = conn.execute(
+                "SELECT 1 FROM family_members WHERE id = ? AND profile_id = ?",
+                (added_by_member_id, profile_id),
+            ).fetchone()
+            if chk is not None:
+                valid_adder = added_by_member_id
+
+        for item in items:
+            normalized_name = " ".join(item.name.split()).strip()
+            if not normalized_name:
+                continue
+            existing = conn.execute(
+                """
+                SELECT id, profile_id, name, quantity_text, added_by_member_id, done, created_at
+                FROM grocery_items
+                WHERE profile_id = ? AND done = 0 AND LOWER(TRIM(name)) = LOWER(TRIM(?))
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                (profile_id, normalized_name),
+            ).fetchone()
+
+            if existing is not None:
+                merged_qty = _merge_quantity_text(existing["quantity_text"], item.quantity_text)
+                conn.execute(
+                    "UPDATE grocery_items SET quantity_text = ? WHERE id = ?",
+                    (merged_qty, int(existing["id"])),
+                )
+                updated = conn.execute(
+                    """
+                    SELECT id, profile_id, name, quantity_text, added_by_member_id,
+                           done, created_at
+                    FROM grocery_items
+                    WHERE id = ?
+                    """,
+                    (int(existing["id"]),),
+                ).fetchone()
+                results.append(_row_to_grocery(updated))
+            else:
+                cursor = conn.execute(
+                    """
+                    INSERT INTO grocery_items (
+                        profile_id, name, quantity_text, added_by_member_id, done, created_at
+                    )
+                    VALUES (?, ?, ?, ?, 0, ?)
+                    """,
+                    (profile_id, normalized_name, item.quantity_text, valid_adder, now_iso),
+                )
+                item_id = int(cursor.lastrowid or 0)
+                created_row = conn.execute(
+                    """
+                    SELECT id, profile_id, name, quantity_text, added_by_member_id,
+                           done, created_at
+                    FROM grocery_items
+                    WHERE id = ?
+                    """,
+                    (item_id,),
+                ).fetchone()
+                results.append(_row_to_grocery(created_row))
+    return results
+
+
+def update_grocery_item(
+    db_path: Path,
+    profile_id: str,
+    item_id: int,
+    *,
+    update_done: bool = False,
+    done: bool = False,
+    update_qty: bool = False,
+    quantity_text: str | None = None,
+) -> GroceryItemOut | None:
+    """Update a grocery item's done state or quantity_text scoped to profile_id."""
+    with _connect(db_path) as conn:
+        existing = conn.execute(
+            """
+            SELECT id, profile_id, name, quantity_text, added_by_member_id, done, created_at
+            FROM grocery_items
+            WHERE id = ? AND profile_id = ?
+            """,
+            (item_id, profile_id),
+        ).fetchone()
+        if existing is None:
+            return None
+
+        new_done = done if update_done else bool(existing["done"])
+        new_qty = quantity_text if update_qty else existing["quantity_text"]
+        conn.execute(
+            "UPDATE grocery_items SET done = ?, quantity_text = ? WHERE id = ? AND profile_id = ?",
+            (1 if new_done else 0, new_qty, item_id, profile_id),
+        )
+        updated = conn.execute(
+            """
+            SELECT id, profile_id, name, quantity_text, added_by_member_id, done, created_at
+            FROM grocery_items
+            WHERE id = ? AND profile_id = ?
+            """,
+            (item_id, profile_id),
+        ).fetchone()
+    return _row_to_grocery(updated) if updated is not None else None
+
+
+def delete_grocery_item(db_path: Path, profile_id: str, item_id: int) -> bool:
+    """Delete a grocery item scoped to profile_id."""
+    with _connect(db_path) as conn:
+        cursor = conn.execute(
+            "DELETE FROM grocery_items WHERE id = ? AND profile_id = ?",
+            (item_id, profile_id),
+        )
+        return cursor.rowcount > 0
+
+
+def clear_done_grocery_items(db_path: Path, profile_id: str) -> int:
+    """Delete all completed grocery items for profile_id and return deleted count."""
+    with _connect(db_path) as conn:
+        cursor = conn.execute(
+            "DELETE FROM grocery_items WHERE profile_id = ? AND done = 1",
+            (profile_id,),
+        )
+        return int(cursor.rowcount)
+
+
+# ---- Family Invite Links (SHA-256 hashed tokens, never logged) ----
+
+
+def hash_invite_token(token: str) -> str:
+    """Compute SHA-256 hex digest of an invite token."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def create_or_regenerate_family_invite(
+    db_path: Path,
+    profile_id: str,
+    *,
+    reference_now: datetime | None = None,
+    max_uses: int = INVITE_MAX_USES,
+) -> FamilyInviteCreateResponse:
+    """Revoke prior active invites for profile_id and issue a fresh 32+ char token."""
+    now_dt = (reference_now or datetime.now(UTC)).astimezone(UTC)
+    expires_dt = now_dt + timedelta(days=INVITE_TTL_DAYS)
+    raw_token = secrets.token_urlsafe(32)  # 43 URL-safe chars (>= 32)
+    token_digest = hash_invite_token(raw_token)
+
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE family_invites SET revoked = 1 WHERE profile_id = ? AND revoked = 0",
+            (profile_id,),
+        )
+        conn.execute(
+            """
+            INSERT INTO family_invites (
+                profile_id, token_hash, expires_at, revoked, max_uses, uses_count, created_at
+            )
+            VALUES (?, ?, ?, 0, ?, 0, ?)
+            """,
+            (
+                profile_id,
+                token_digest,
+                expires_dt.isoformat(),
+                max_uses,
+                now_dt.isoformat(),
+            ),
+        )
+
+    return FamilyInviteCreateResponse(
+        profile_id=profile_id,
+        token=raw_token,
+        join_path=f"/join/{raw_token}",
+        expires_at=expires_dt.isoformat(),
+        max_uses=max_uses,
+        uses_count=0,
+    )
+
+
+def get_family_invite_status(
+    db_path: Path,
+    profile_id: str,
+    *,
+    reference_now: datetime | None = None,
+) -> FamilyInviteStatusResponse:
+    """Return non-secret invite status for Admin display."""
+    now_dt = (reference_now or datetime.now(UTC)).astimezone(UTC)
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT expires_at, max_uses, uses_count
+            FROM family_invites
+            WHERE profile_id = ? AND revoked = 0
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (profile_id,),
+        ).fetchone()
+    if row is None:
+        return FamilyInviteStatusResponse(profile_id=profile_id, has_active_invite=False)
+    try:
+        exp_dt = parse_iso_ist(str(row["expires_at"])).astimezone(UTC)
+    except ValueError:
+        return FamilyInviteStatusResponse(profile_id=profile_id, has_active_invite=False)
+
+    max_u = int(row["max_uses"])
+    uses = int(row["uses_count"])
+    active = exp_dt > now_dt and uses < max_u
+    return FamilyInviteStatusResponse(
+        profile_id=profile_id,
+        has_active_invite=active,
+        expires_at=str(row["expires_at"]) if active else None,
+        max_uses=max_u,
+        uses_count=uses if active else 0,
+    )
+
+
+def revoke_family_invites(db_path: Path, profile_id: str) -> int:
+    """Revoke all active invites for a family space."""
+    with _connect(db_path) as conn:
+        cursor = conn.execute(
+            "UPDATE family_invites SET revoked = 1 WHERE profile_id = ? AND revoked = 0",
+            (profile_id,),
+        )
+        return int(cursor.rowcount)
+
+
+def lookup_valid_family_invite(
+    db_path: Path,
+    token: str,
+    *,
+    reference_now: datetime | None = None,
+) -> tuple[ProfileOut, list[FamilyMemberOut]] | None:
+    """Validate invite token hash, revocation, expiry, and max_uses. Returns None if invalid."""
+    if not token or len(token) < 16 or len(token) > 128:
+        return None
+    token_digest = hash_invite_token(token)
+    now_dt = (reference_now or datetime.now(UTC)).astimezone(UTC)
+
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT id, profile_id, expires_at, revoked, max_uses, uses_count
+            FROM family_invites
+            WHERE token_hash = ?
+            """,
+            (token_digest,),
+        ).fetchone()
+        if row is None:
+            return None
+        if int(row["revoked"]) != 0 or int(row["uses_count"]) >= int(row["max_uses"]):
+            return None
+        try:
+            exp_dt = parse_iso_ist(str(row["expires_at"])).astimezone(UTC)
+        except ValueError:
+            return None
+        if exp_dt <= now_dt:
+            return None
+
+        profile_row = conn.execute(
+            "SELECT * FROM profiles WHERE id = ? AND kind = 'family'",
+            (str(row["profile_id"]),),
+        ).fetchone()
+        if profile_row is None:
+            return None
+
+        member_rows = conn.execute(
+            """
+            SELECT id, profile_id, name, role, language_mix, created_at, claimed_at
+            FROM family_members
+            WHERE profile_id = ?
+            ORDER BY id ASC
+            """,
+            (str(row["profile_id"]),),
+        ).fetchall()
+
+    return _row_to_profile(profile_row), [_row_to_member(m) for m in member_rows]
+
+
+def consume_family_invite_and_join(
+    db_path: Path,
+    token: str,
+    *,
+    member_id: int | None = None,
+    name: str | None = None,
+    role: str = "other",
+    reference_now: datetime | None = None,
+) -> tuple[ProfileOut, FamilyMemberOut, list[FamilyMemberOut]] | None:
+    """Validate and consume one invite use, guarding against double-claiming a member.
+
+    Returns None if token is invalid/expired/revoked/exhausted.
+    Raises MemberAlreadyClaimedError if member_id is already joined on another device.
+    Raises ValueError for invalid member choice or member cap exceeded.
+    """
+    if not token or len(token) < 16 or len(token) > 128:
+        return None
+    token_digest = hash_invite_token(token)
+    now_dt = (reference_now or datetime.now(UTC)).astimezone(UTC)
+    now_iso = now_dt.isoformat()
+    device_hash = hash_invite_token(secrets.token_urlsafe(24))
+
+    with _connect(db_path) as conn:
+        inv = conn.execute(
+            """
+            SELECT id, profile_id, expires_at, revoked, max_uses, uses_count
+            FROM family_invites
+            WHERE token_hash = ?
+            """,
+            (token_digest,),
+        ).fetchone()
+        if inv is None or int(inv["revoked"]) != 0:
+            return None
+        if int(inv["uses_count"]) >= int(inv["max_uses"]):
+            return None
+        try:
+            exp_dt = parse_iso_ist(str(inv["expires_at"])).astimezone(UTC)
+        except ValueError:
+            return None
+        if exp_dt <= now_dt:
+            return None
+
+        profile_id = str(inv["profile_id"])
+        profile_row = conn.execute(
+            "SELECT * FROM profiles WHERE id = ? AND kind = 'family'",
+            (profile_id,),
+        ).fetchone()
+        if profile_row is None:
+            return None
+
+        if member_id is not None:
+            m_row = conn.execute(
+                """
+                SELECT id, profile_id, name, role, language_mix, created_at, claimed_at
+                FROM family_members
+                WHERE id = ? AND profile_id = ?
+                """,
+                (member_id, profile_id),
+            ).fetchone()
+            if m_row is None:
+                raise ValueError("Selected family member does not exist.")
+            if m_row["claimed_at"] is not None:
+                raise MemberAlreadyClaimedError(
+                    f"{m_row['name']} is already joined on another device. "
+                    "Ask the family owner to reset their claim in Admin."
+                )
+            claim_res = conn.execute(
+                """
+                UPDATE family_members
+                SET claimed_at = ?, claimed_device_hash = ?
+                WHERE id = ? AND profile_id = ? AND claimed_at IS NULL
+                """,
+                (now_iso, device_hash, member_id, profile_id),
+            )
+            if claim_res.rowcount == 0:
+                raise MemberAlreadyClaimedError(
+                    f"{m_row['name']} is already joined on another device."
+                )
+            claimed_row = conn.execute(
+                """
+                SELECT id, profile_id, name, role, language_mix, created_at, claimed_at
+                FROM family_members
+                WHERE id = ?
+                """,
+                (member_id,),
+            ).fetchone()
+            joined_member = _row_to_member(claimed_row)
+        else:
+            if not name or not name.strip():
+                raise ValueError("Please enter your name to join.")
+            count = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM family_members WHERE profile_id = ?",
+                    (profile_id,),
+                ).fetchone()[0]
+            )
+            if count >= MAX_FAMILY_MEMBERS:
+                raise ValueError(f"Maximum of {MAX_FAMILY_MEMBERS} family members reached.")
+            cursor = conn.execute(
+                """
+                INSERT INTO family_members (
+                    profile_id, name, role, language_mix, created_at,
+                    claimed_at, claimed_device_hash
+                )
+                VALUES (?, ?, ?, NULL, ?, ?, ?)
+                """,
+                (profile_id, name.strip(), role, now_iso, now_iso, device_hash),
+            )
+            new_id = int(cursor.lastrowid or 0)
+            m_row = conn.execute(
+                """
+                SELECT id, profile_id, name, role, language_mix, created_at, claimed_at
+                FROM family_members
+                WHERE id = ?
+                """,
+                (new_id,),
+            ).fetchone()
+            joined_member = _row_to_member(m_row)
+
+        # Atomically increment uses_count respecting max_uses
+        inc = conn.execute(
+            """
+            UPDATE family_invites
+            SET uses_count = uses_count + 1
+            WHERE id = ? AND revoked = 0 AND uses_count < max_uses
+            """,
+            (int(inv["id"]),),
+        )
+        if inc.rowcount == 0:
+            return None
+
+        all_rows = conn.execute(
+            """
+            SELECT id, profile_id, name, role, language_mix, created_at, claimed_at
+            FROM family_members
+            WHERE profile_id = ?
+            ORDER BY id ASC
+            """,
+            (profile_id,),
+        ).fetchall()
+
+    return _row_to_profile(profile_row), joined_member, [_row_to_member(r) for r in all_rows]
+
+
+# ---- Targeted Family Member Notifications ----
+
+
+def create_assigned_notifications(
+    db_path: Path,
+    profile_id: str,
+    tasks: Sequence[TaskOut],
+    *,
+    actor_member_id: int | None = None,
+    reference_now: datetime | None = None,
+) -> list[MemberNotificationOut]:
+    """Create 'assigned' notifications strictly for each task's assignee (skipping self-assign)."""
+    now_iso = (reference_now or datetime.now(UTC)).astimezone(UTC).isoformat()
+    created: list[MemberNotificationOut] = []
+    with _connect(db_path) as conn:
+        actor_name: str | None = None
+        if actor_member_id is not None:
+            actor_row = conn.execute(
+                "SELECT name FROM family_members WHERE id = ? AND profile_id = ?",
+                (actor_member_id, profile_id),
+            ).fetchone()
+            if actor_row is not None:
+                actor_name = str(actor_row["name"])
+
+        for task in tasks:
+            if task.assignee_member_id is None:
+                continue
+            if actor_member_id is not None and task.assignee_member_id == actor_member_id:
+                continue
+            msg = (
+                f"{actor_name} assigned you: {task.title}"
+                if actor_name
+                else f"Task for you: {task.title}"
+            )[:200]
+            cursor = conn.execute(
+                """
+                INSERT INTO member_notifications (
+                    profile_id, member_id, task_id, kind, message, created_at, read_at
+                )
+                VALUES (?, ?, ?, 'assigned', ?, ?, NULL)
+                """,
+                (profile_id, task.assignee_member_id, task.id, msg, now_iso),
+            )
+            notif_id = int(cursor.lastrowid or 0)
+            row = conn.execute(
+                """
+                SELECT id, profile_id, member_id, task_id, kind, message, created_at, read_at
+                FROM member_notifications
+                WHERE id = ?
+                """,
+                (notif_id,),
+            ).fetchone()
+            created.append(_row_to_notification(row))
+    return created
+
+
+def poll_member_notifications(
+    db_path: Path,
+    profile_id: str,
+    member_id: int,
+    *,
+    reference_now: datetime | None = None,
+) -> list[MemberNotificationOut]:
+    """Check due reminders for member_id and return only that member's notifications."""
+    now_ist_dt = now_ist(reference_now)
+    now_utc_iso = now_ist_dt.astimezone(UTC).isoformat()
+
+    with _connect(db_path) as conn:
+        due_rows = conn.execute(
+            """
+            SELECT id, title, reminder_at
+            FROM tasks
+            WHERE profile_id = ?
+              AND assignee_member_id = ?
+              AND done = 0
+              AND reminder_at IS NOT NULL
+            """,
+            (profile_id, member_id),
+        ).fetchall()
+
+        for trow in due_rows:
+            rem_str = str(trow["reminder_at"])
+            try:
+                rem_dt = parse_iso_ist(rem_str)
+            except ValueError:
+                continue
+            if rem_dt > now_ist_dt:
+                continue
+
+            hour_12 = rem_dt.hour % 12 or 12
+            ampm = "AM" if rem_dt.hour < 12 else "PM"
+            msg = f"Reminder due ({hour_12}:{rem_dt.minute:02d} {ampm}): {trow['title']}"[:200]
+            already = conn.execute(
+                """
+                SELECT 1
+                FROM member_notifications
+                WHERE profile_id = ?
+                  AND member_id = ?
+                  AND task_id = ?
+                  AND kind = 'reminder_due'
+                  AND message = ?
+                """,
+                (profile_id, member_id, int(trow["id"]), msg),
+            ).fetchone()
+            if already is None:
+                conn.execute(
+                    """
+                    INSERT INTO member_notifications (
+                        profile_id, member_id, task_id, kind, message, created_at, read_at
+                    )
+                    VALUES (?, ?, ?, 'reminder_due', ?, ?, NULL)
+                    """,
+                    (profile_id, member_id, int(trow["id"]), msg, now_utc_iso),
+                )
+
+        rows = conn.execute(
+            """
+            SELECT id, profile_id, member_id, task_id, kind, message, created_at, read_at
+            FROM member_notifications
+            WHERE profile_id = ? AND member_id = ?
+            ORDER BY CASE WHEN read_at IS NULL THEN 0 ELSE 1 END ASC, id DESC
+            LIMIT 30
+            """,
+            (profile_id, member_id),
+        ).fetchall()
+
+    return [_row_to_notification(r) for r in rows]
+
+
+def mark_member_notification_read(
+    db_path: Path,
+    profile_id: str,
+    member_id: int,
+    notification_id: int,
+) -> bool:
+    """Mark one notification read strictly for its owning (profile_id, member_id)."""
+    now_iso = datetime.now(UTC).isoformat()
+    with _connect(db_path) as conn:
+        cursor = conn.execute(
+            """
+            UPDATE member_notifications
+            SET read_at = COALESCE(read_at, ?)
+            WHERE id = ? AND profile_id = ? AND member_id = ?
+            """,
+            (now_iso, notification_id, profile_id, member_id),
+        )
+        return cursor.rowcount > 0
