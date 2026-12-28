@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import { motion } from 'motion/react'
 import { MAX_RECORDING_SECONDS } from '../hooks/useAudioRecorder'
+import type { ProfileKind } from '../types'
 
 interface LastCapture {
   transcript: string
@@ -22,6 +23,8 @@ interface LastCapture {
 }
 
 interface CaptureDockProps {
+  profileKind: ProfileKind
+  businessType: string
   isRecording: boolean
   isProcessing: boolean
   elapsedMs: number
@@ -43,6 +46,8 @@ function formatTimer(ms: number): string {
 }
 
 export function CaptureDock({
+  profileKind,
+  businessType,
   isRecording,
   isProcessing,
   elapsedMs,
@@ -57,6 +62,15 @@ export function CaptureDock({
 }: CaptureDockProps) {
   const [noteText, setNoteText] = useState('')
   const progressPct = Math.min(100, (elapsedMs / (MAX_RECORDING_SECONDS * 1000)) * 100)
+
+  const placeholder =
+    profileKind === 'business'
+      ? businessType === 'jewellery'
+        ? 'Speak or type tasks & khata — e.g. ivvala 5000 sales ayyayi, Ramesh ki 2000 udhaar, repu 9 ki karigar call'
+        : 'Speak or type tasks & khata — e.g. ivvala 5000 sales ayyayi, Ramesh ki 2000 udhaar, repu stock order'
+      : profileKind === 'family'
+        ? 'Or type a quick rambl — e.g. ivvala evening 6 ki electricity bill pay cheyyali, repu groceries'
+        : 'Or type a quick rambl — e.g. repu morning 9 ki referee ki mail cheyyali, ivvala evening 6 ki lab commit'
 
   async function handleTextSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -114,7 +128,9 @@ export function CaptureDock({
                 ? 'Listening — tap again to sort'
                 : isProcessing
                   ? 'Transcribing and sorting your rambl...'
-                  : 'Tap to speak — Telugu, Hindi, or English mix'}
+                  : profileKind === 'business'
+                    ? 'Tap to speak tasks or khata entries in your mix'
+                    : 'Tap to speak — Telugu, Hindi, or English mix'}
             </span>
           </div>
 
@@ -140,7 +156,7 @@ export function CaptureDock({
           className="text-fallback-input"
           value={noteText}
           onChange={(e) => setNoteText(e.target.value)}
-          placeholder="Or type a quick rambl — e.g. repu morning referee ki mail cheyyali, ivvala commit cheyyali"
+          placeholder={placeholder}
           maxLength={2000}
           disabled={isProcessing || isRecording}
         />
@@ -167,7 +183,9 @@ export function CaptureDock({
               <span className="transcript-label">
                 {lastCapture.source === 'voice' ? 'Last transcript' : 'Last note'}
               </span>
-              {(lastCapture.languageCode || lastCapture.source === 'voice' || lastCapture.fallbackUsed) && (
+              {(lastCapture.languageCode ||
+                lastCapture.source === 'voice' ||
+                lastCapture.fallbackUsed) && (
                 <span className="transcript-meta-inline">
                   {[
                     lastCapture.languageCode,

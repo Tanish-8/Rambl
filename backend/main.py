@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile, status
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
@@ -17,17 +19,39 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
 from backend import db
+from backend.briefing_service import generate_morning_briefing
 from backend.config import Settings, load_backend_dotenv
+from backend.data_fetchers import BriefingDataFetcher
+from backend.profile_setup import ProposalStore, build_profile_setup_proposal
 from backend.sarvam_service import (
     SarvamConfigError,
     SarvamPipeline,
     SarvamUpstreamError,
     build_confirmation_text,
+    build_dues_reminder_draft,
 )
 from backend.schemas import (
+    DEFAULT_PROFILE_ID,
+    BriefingRequest,
+    BriefingResponse,
     DeleteResponse,
+    DigestRequest,
     DigestResponse,
+    DuesReminderDraftRequest,
+    DuesReminderDraftResponse,
+    ExtractedLedgerEntry,
     HealthResponse,
+    LedgerCreateRequest,
+    LedgerEntryOut,
+    LedgerListResponse,
+    ProfileCreateRequest,
+    ProfileDeleteResponse,
+    ProfileListResponse,
+    ProfileOut,
+    ProfileSetupConfirmRequest,
+    ProfileSetupConfirmResponse,
+    ProfileSetupProposalResponse,
+    ProfileUpdateRequest,
     TaskListResponse,
     TaskOut,
     TaskPatchRequest,
@@ -119,10 +143,13 @@ async def _read_validated_audio(file: UploadFile, max_bytes: int) -> tuple[bytes
 def create_app(
     settings: Settings | None = None,
     pipeline: SarvamPipeline | None = None,
+    fetcher: BriefingDataFetcher | None = None,
 ) -> FastAPI:
     """Create and configure the Rambl FastAPI application."""
     app_settings = settings or Settings.from_env()
     app_pipeline = pipeline or SarvamPipeline(app_settings)
+    app_fetcher = fetcher or BriefingDataFetcher()
+    proposal_store = ProposalStore()
     limiter = Limiter(key_func=get_remote_address)
 
     @asynccontextmanager
@@ -133,16 +160,19 @@ def create_app(
             yield
         finally:
             await app_pipeline.close()
+            await app_fetcher.close()
 
     application = FastAPI(
         title="Rambl API",
         description="Just rambl. We'll sort it.",
-        version="0.1.0",
+        version="0.3.0",
         lifespan=lifespan,
     )
     application.state.limiter = limiter
     application.state.settings = app_settings
     application.state.pipeline = app_pipeline
+    application.state.fetcher = app_fetcher
+    application.state.proposal_store = proposal_store
 
     application.add_middleware(SecurityHeadersMiddleware)
     application.add_middleware(
@@ -152,6 +182,15 @@ def create_app(
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type"],
     )
+
+    async def _require_profile(profile_id: str) -> ProfileOut:
+        profile = await asyncio.to_thread(db.get_profile, app_settings.db_path, profile_id)
+        if profile is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Unknown profile.",
+            )
+        return profile
 
     @application.exception_handler(RateLimitExceeded)
     async def _rate_limit_handler(_request: Request, _exc: RateLimitExceeded) -> JSONResponse:
@@ -189,15 +228,273 @@ def create_app(
     async def health() -> HealthResponse:
         return HealthResponse(status="ok", tts_model_kind=app_settings.tts_model_kind)
 
+    # ---- Profiles CRUD ----
+
+    @application.get("/api/profiles", response_model=ProfileListResponse)
+    async def get_profiles() -> ProfileListResponse:
+        profiles = await asyncio.to_thread(db.list_profiles, app_settings.db_path)
+        return ProfileListResponse(profiles=profiles)
+
+    @application.post(
+        "/api/profiles",
+        response_model=ProfileOut,
+        status_code=status.HTTP_201_CREATED,
+    )
+    @limiter.limit(app_settings.rate_limit)
+    async def create_profile_route(
+        request: Request,
+        payload: ProfileCreateRequest,
+    ) -> ProfileOut:
+        del request
+        try:
+            return await asyncio.to_thread(db.create_profile, app_settings.db_path, payload)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
+
+    @application.patch("/api/profiles/{profile_id}", response_model=ProfileOut)
+    @limiter.limit(app_settings.rate_limit)
+    async def update_profile_route(
+        request: Request,
+        profile_id: str,
+        payload: ProfileUpdateRequest,
+    ) -> ProfileOut:
+        del request
+        updated = await asyncio.to_thread(
+            db.update_profile, app_settings.db_path, profile_id, payload
+        )
+        if updated is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Space not found.",
+            )
+        return updated
+
+    @application.delete("/api/profiles/{profile_id}", response_model=ProfileDeleteResponse)
+    @limiter.limit(app_settings.rate_limit)
+    async def delete_profile_route(
+        request: Request,
+        profile_id: str,
+        force: bool = Query(default=False),
+    ) -> ProfileDeleteResponse:
+        del request
+        outcome = await asyncio.to_thread(
+            db.delete_profile, app_settings.db_path, profile_id, force=force
+        )
+        if outcome == "not_found":
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Space not found.",
+            )
+        if outcome == "last_profile":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot delete the last remaining space.",
+            )
+        if outcome == "has_data":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This space has existing tasks or khata entries. Confirm force delete.",
+            )
+        return ProfileDeleteResponse(deleted=True, id=profile_id)
+
+    # ---- Voice / Text Profile Setup Proposal & Confirmation ----
+
+    @application.post("/api/profile-setup", response_model=ProfileSetupProposalResponse)
+    @limiter.limit(app_settings.rate_limit)
+    async def profile_setup_propose(request: Request) -> ProfileSetupProposalResponse:
+        content_type = _normalize_mime_type(request.headers.get("content-type"))
+        transcript = ""
+        target_profile_id: str | None = None
+
+        if content_type.startswith("multipart/form-data"):
+            form = await request.form()
+            raw_pid = form.get("profile_id")
+            if isinstance(raw_pid, str) and raw_pid.strip():
+                target_profile_id = raw_pid.strip()
+
+            upload = form.get("file")
+            raw_text = form.get("text")
+            if isinstance(upload, UploadFile):
+                audio_bytes, safe_filename, base_mime = await _read_validated_audio(
+                    upload, app_settings.max_upload_bytes
+                )
+                transcript, _lang = await app_pipeline.transcribe_audio(
+                    audio_bytes=audio_bytes,
+                    filename=safe_filename,
+                    content_type=base_mime,
+                )
+            elif isinstance(raw_text, str) and raw_text.strip():
+                transcript = raw_text.strip()[:2000]
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Provide either a voice recording or text to set up a space.",
+                )
+        else:
+            try:
+                body = await request.json()
+            except (json.JSONDecodeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Invalid JSON payload.",
+                ) from exc
+            if not isinstance(body, dict):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Payload must be a JSON object.",
+                )
+            raw_text = body.get("text")
+            if not isinstance(raw_text, str) or not raw_text.strip():
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Please describe the space or change you want.",
+                )
+            transcript = raw_text.strip()[:2000]
+            raw_pid = body.get("profile_id")
+            if isinstance(raw_pid, str) and raw_pid.strip():
+                target_profile_id = raw_pid.strip()
+
+        if not transcript:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="We couldn't hear any speech in that recording. Please try again.",
+            )
+
+        existing: ProfileOut | None = None
+        if target_profile_id is not None:
+            existing = await _require_profile(target_profile_id)
+
+        (
+            proposal,
+            diff,
+            confirmation_text,
+            audio_b64,
+            tts_warning,
+        ) = await build_profile_setup_proposal(
+            transcript=transcript,
+            existing=existing,
+            pipeline=app_pipeline,
+            store=proposal_store,
+        )
+        return ProfileSetupProposalResponse(
+            proposal_id=proposal.proposal_id,
+            mode=proposal.mode,
+            target_profile_id=proposal.target_profile_id,
+            transcript=transcript,
+            proposed=proposal.proposed,
+            diff=diff,
+            confirmation_text=confirmation_text,
+            confirmation_audio_base64=audio_b64,
+            audio_mime_type="audio/wav",
+            tts_warning=tts_warning,
+        )
+
+    @application.post("/api/profile-setup/confirm", response_model=ProfileSetupConfirmResponse)
+    @limiter.limit(app_settings.rate_limit)
+    async def profile_setup_confirm(
+        request: Request,
+        payload: ProfileSetupConfirmRequest,
+    ) -> ProfileSetupConfirmResponse:
+        del request
+        stored = proposal_store.pop(payload.proposal_id)
+        if stored is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Setup proposal expired or was already confirmed. Please try again.",
+            )
+
+        # Re-validate server-side whether using stored draft or user-edited override
+        if payload.override is not None:
+            validated_create = payload.override
+        else:
+            draft = stored.proposed
+            try:
+                validated_create = ProfileCreateRequest(
+                    id=draft.id if stored.mode == "create" else None,
+                    name=draft.name,
+                    kind=draft.kind,
+                    owner_name=draft.owner_name,
+                    business_name=draft.business_name,
+                    business_type=draft.business_type,
+                    language_mix=draft.language_mix,
+                    script=draft.script,
+                    tts_speaker=draft.tts_speaker,
+                    briefing_topics=draft.briefing_topics,
+                    vocabulary=draft.vocabulary,
+                    watch_items=draft.watch_items,
+                    briefing_time=draft.briefing_time,
+                )
+            except ValidationError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Proposed space fields failed validation.",
+                ) from exc
+
+        if stored.mode == "update" and stored.target_profile_id is not None:
+            patch = ProfileUpdateRequest(
+                name=validated_create.name,
+                kind=validated_create.kind,
+                owner_name=validated_create.owner_name,
+                business_name=validated_create.business_name,
+                business_type=validated_create.business_type,
+                language_mix=validated_create.language_mix,
+                script=validated_create.script,
+                tts_speaker=validated_create.tts_speaker,
+                briefing_topics=validated_create.briefing_topics,
+                vocabulary=validated_create.vocabulary,
+                watch_items=validated_create.watch_items,
+                briefing_time=validated_create.briefing_time,
+            )
+            updated = await asyncio.to_thread(
+                db.update_profile,
+                app_settings.db_path,
+                stored.target_profile_id,
+                patch,
+            )
+            if updated is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Target space no longer exists.",
+                )
+            return ProfileSetupConfirmResponse(mode="update", profile=updated)
+
+        try:
+            created = await asyncio.to_thread(
+                db.create_profile, app_settings.db_path, validated_create
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
+        return ProfileSetupConfirmResponse(mode="create", profile=created)
+
+    # ---- Tasks CRUD ----
+
     @application.get("/api/tasks", response_model=TaskListResponse)
-    async def get_tasks() -> TaskListResponse:
-        tasks = await asyncio.to_thread(db.list_tasks, app_settings.db_path)
+    async def get_tasks(
+        profile_id: str | None = Query(default=None),
+    ) -> TaskListResponse:
+        if profile_id is not None:
+            await _require_profile(profile_id)
+        tasks = await asyncio.to_thread(db.list_tasks, app_settings.db_path, profile_id)
         return TaskListResponse(tasks=tasks)
 
     @application.patch("/api/tasks/{task_id}", response_model=TaskOut)
     async def patch_task(task_id: int, payload: TaskPatchRequest) -> TaskOut:
+        update_done = "done" in payload.model_fields_set and payload.done is not None
+        update_reminder = "reminder_at" in payload.model_fields_set
         updated = await asyncio.to_thread(
-            db.update_task_done, app_settings.db_path, task_id, payload.done
+            db.update_task,
+            app_settings.db_path,
+            task_id,
+            update_done=update_done,
+            done=bool(payload.done) if update_done else False,
+            update_reminder=update_reminder,
+            reminder_at=payload.reminder_at,
         )
         if updated is None:
             raise HTTPException(
@@ -216,13 +513,17 @@ def create_app(
             )
         return DeleteResponse(deleted=True, id=task_id)
 
+    # ---- Voice & Text Capture (Tasks + Business Khata) ----
+
     @application.post("/api/voice-tasks", response_model=VoiceTasksResponse)
     @limiter.limit(app_settings.rate_limit)
     async def create_voice_tasks(
         request: Request,
         file: UploadFile = File(...),
+        profile_id: str = Form(default=DEFAULT_PROFILE_ID),
     ) -> VoiceTasksResponse:
         del request  # required by slowapi decorator
+        profile = await _require_profile(profile_id)
         audio_bytes, safe_filename, base_mime = await _read_validated_audio(
             file, app_settings.max_upload_bytes
         )
@@ -237,22 +538,52 @@ def create_app(
                 detail="We couldn't hear any speech in that recording. Please try again.",
             )
 
-        extracted, fallback_used = await app_pipeline.extract_tasks(transcript)
-        saved_tasks = await asyncio.to_thread(db.insert_tasks, app_settings.db_path, extracted)
-        confirmation_text = build_confirmation_text(extracted, transcript, language_code)
+        extracted_tasks, extracted_ledger, fallback_used = await app_pipeline.extract_capture(
+            transcript,
+            include_ledger=(profile.kind == "business"),
+            vocabulary=profile.vocabulary,
+        )
+        saved_tasks = (
+            await asyncio.to_thread(
+                db.insert_tasks, app_settings.db_path, extracted_tasks, profile.id
+            )
+            if extracted_tasks
+            else []
+        )
+        saved_ledger = (
+            await asyncio.to_thread(
+                db.insert_ledger_entries, app_settings.db_path, extracted_ledger, profile.id
+            )
+            if extracted_ledger
+            else []
+        )
+
+        confirmation_text = build_confirmation_text(
+            extracted_tasks,
+            transcript,
+            language_code or profile.tts_language_code,
+            language_mix=profile.language_mix,
+            script=profile.script,
+            ledger_entries=extracted_ledger,
+        )
 
         audio_b64: str | None = None
         tts_warning: str | None = None
         try:
-            audio_b64 = await app_pipeline.synthesize_speech(confirmation_text)
+            audio_b64 = await app_pipeline.synthesize_speech(
+                confirmation_text,
+                language_code=profile.tts_language_code,
+                speaker_override=profile.tts_speaker,
+            )
         except (SarvamUpstreamError, SarvamConfigError):
             logger.warning("confirmation_tts_skipped tts_model: %s", app_settings.tts_model_kind)
-            tts_warning = "Tasks saved, but spoken confirmation is temporarily unavailable."
+            tts_warning = "Saved, but spoken confirmation is temporarily unavailable."
 
         return VoiceTasksResponse(
             transcript=transcript,
             language_code=language_code,
             tasks=saved_tasks,
+            ledger_entries=saved_ledger,
             confirmation_text=confirmation_text,
             confirmation_audio_base64=audio_b64,
             audio_mime_type="audio/wav",
@@ -267,22 +598,53 @@ def create_app(
         payload: TextTasksRequest,
     ) -> VoiceTasksResponse:
         del request  # required by slowapi decorator
-        extracted, fallback_used = await app_pipeline.extract_tasks(payload.text)
-        saved_tasks = await asyncio.to_thread(db.insert_tasks, app_settings.db_path, extracted)
-        confirmation_text = build_confirmation_text(extracted, payload.text, None)
+        profile = await _require_profile(payload.profile_id)
+        extracted_tasks, extracted_ledger, fallback_used = await app_pipeline.extract_capture(
+            payload.text,
+            include_ledger=(profile.kind == "business"),
+            vocabulary=profile.vocabulary,
+        )
+        saved_tasks = (
+            await asyncio.to_thread(
+                db.insert_tasks, app_settings.db_path, extracted_tasks, profile.id
+            )
+            if extracted_tasks
+            else []
+        )
+        saved_ledger = (
+            await asyncio.to_thread(
+                db.insert_ledger_entries, app_settings.db_path, extracted_ledger, profile.id
+            )
+            if extracted_ledger
+            else []
+        )
+
+        confirmation_text = build_confirmation_text(
+            extracted_tasks,
+            payload.text,
+            profile.tts_language_code,
+            language_mix=profile.language_mix,
+            script=profile.script,
+            ledger_entries=extracted_ledger,
+        )
 
         audio_b64: str | None = None
         tts_warning: str | None = None
         try:
-            audio_b64 = await app_pipeline.synthesize_speech(confirmation_text)
+            audio_b64 = await app_pipeline.synthesize_speech(
+                confirmation_text,
+                language_code=profile.tts_language_code,
+                speaker_override=profile.tts_speaker,
+            )
         except (SarvamUpstreamError, SarvamConfigError):
             logger.warning("confirmation_tts_skipped tts_model: %s", app_settings.tts_model_kind)
-            tts_warning = "Tasks saved, but spoken confirmation is temporarily unavailable."
+            tts_warning = "Saved, but spoken confirmation is temporarily unavailable."
 
         return VoiceTasksResponse(
             transcript=payload.text,
             language_code=None,
             tasks=saved_tasks,
+            ledger_entries=saved_ledger,
             confirmation_text=confirmation_text,
             confirmation_audio_base64=audio_b64,
             audio_mime_type="audio/wav",
@@ -290,17 +652,143 @@ def create_app(
             tts_warning=tts_warning,
         )
 
+    # ---- Khata Ledger API ----
+
+    @application.get("/api/ledger", response_model=LedgerListResponse)
+    async def get_ledger(profile_id: str = Query(...)) -> LedgerListResponse:
+        profile = await _require_profile(profile_id)
+        entries = await asyncio.to_thread(db.list_ledger_entries, app_settings.db_path, profile.id)
+        summary = db.compute_ledger_summary(entries)
+        return LedgerListResponse(profile_id=profile.id, entries=entries, summary=summary)
+
+    @application.post(
+        "/api/ledger",
+        response_model=LedgerEntryOut,
+        status_code=status.HTTP_201_CREATED,
+    )
+    @limiter.limit(app_settings.rate_limit)
+    async def create_ledger_entry(
+        request: Request,
+        payload: LedgerCreateRequest,
+    ) -> LedgerEntryOut:
+        del request
+        profile = await _require_profile(payload.profile_id)
+        created = await asyncio.to_thread(
+            db.insert_ledger_entries,
+            app_settings.db_path,
+            [
+                ExtractedLedgerEntry(
+                    kind=payload.kind,
+                    amount_inr=payload.amount_inr,
+                    party_name=payload.party_name,
+                    note=payload.note,
+                )
+            ],
+            profile.id,
+        )
+        return created[0]
+
+    @application.delete("/api/ledger/{entry_id}", response_model=DeleteResponse)
+    async def remove_ledger_entry(entry_id: int) -> DeleteResponse:
+        deleted = await asyncio.to_thread(db.delete_ledger_entry, app_settings.db_path, entry_id)
+        if not deleted:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Khata entry not found.",
+            )
+        return DeleteResponse(deleted=True, id=entry_id)
+
+    @application.post("/api/ledger/reminder-draft", response_model=DuesReminderDraftResponse)
+    @limiter.limit(app_settings.rate_limit)
+    async def draft_dues_reminder(
+        request: Request,
+        payload: DuesReminderDraftRequest,
+    ) -> DuesReminderDraftResponse:
+        del request
+        profile = await _require_profile(payload.profile_id)
+        entries = await asyncio.to_thread(db.list_ledger_entries, app_settings.db_path, profile.id)
+        summary = db.compute_ledger_summary(entries)
+        target_key = payload.party_name.strip().lower()
+        match = next(
+            (p for p in summary.udhaar_by_party if p.party_name.strip().lower() == target_key),
+            None,
+        )
+        if match is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="No outstanding udhaar balance found for this party.",
+            )
+        draft = build_dues_reminder_draft(
+            party_name=match.party_name,
+            outstanding_inr=match.outstanding_inr,
+            profile=profile,
+        )
+        return DuesReminderDraftResponse(
+            party_name=match.party_name,
+            outstanding_inr=match.outstanding_inr,
+            draft_text=draft,
+        )
+
+    # ---- Digest & Morning Briefing ----
+
     @application.post("/api/digest", response_model=DigestResponse)
     @limiter.limit(app_settings.rate_limit)
-    async def speak_digest(request: Request) -> DigestResponse:
+    async def speak_digest(
+        request: Request,
+        payload: DigestRequest | None = Body(default=None),
+    ) -> DigestResponse:
         del request  # required by slowapi decorator
-        tasks = await asyncio.to_thread(db.list_tasks, app_settings.db_path)
-        digest_text, audio_b64, cached = await app_pipeline.generate_digest(tasks)
+        req_profile_id = payload.profile_id if payload is not None else DEFAULT_PROFILE_ID
+        profile = await _require_profile(req_profile_id)
+        tasks = await asyncio.to_thread(db.list_tasks, app_settings.db_path, profile.id)
+        digest_text, audio_b64, cached = await app_pipeline.generate_digest(
+            tasks,
+            language_code=profile.tts_language_code,
+            language_mix=profile.language_mix,
+            script=profile.script,
+            speaker_override=profile.tts_speaker,
+        )
         return DigestResponse(
             digest_text=digest_text,
             audio_base64=audio_b64,
             audio_mime_type="audio/wav",
             cached=cached,
+            profile_id=profile.id,
+        )
+
+    @application.post("/api/briefing", response_model=BriefingResponse)
+    @limiter.limit(app_settings.rate_limit)
+    async def morning_briefing(
+        request: Request,
+        payload: BriefingRequest,
+    ) -> BriefingResponse:
+        del request  # required by slowapi decorator
+        profile = await _require_profile(payload.profile_id)
+        tasks = await asyncio.to_thread(db.list_tasks, app_settings.db_path, profile.id)
+        (
+            cards,
+            spoken_text,
+            audio_segments,
+            cached,
+            voice_unavailable,
+            tts_warning,
+        ) = await generate_morning_briefing(
+            db_path=app_settings.db_path,
+            profile=profile,
+            tasks=tasks,
+            fetcher=app_fetcher,
+            pipeline=app_pipeline,
+        )
+        return BriefingResponse(
+            profile_id=profile.id,
+            cards=cards,
+            spoken_text=spoken_text,
+            audio_base64=audio_segments[0] if audio_segments else None,
+            audio_segments=audio_segments,
+            audio_mime_type="audio/wav",
+            cached=cached,
+            voice_unavailable=voice_unavailable,
+            tts_warning=tts_warning,
         )
 
     return application

@@ -1,0 +1,219 @@
+import {
+  AlertCircle,
+  ExternalLink,
+  Loader2,
+  Play,
+  RefreshCw,
+  Square,
+  Sunrise,
+  Volume2,
+  VolumeX,
+} from 'lucide-react'
+import { motion } from 'motion/react'
+import type { BriefingResponse, Profile } from '../types'
+import { formatFetchedTime, isSafeHttpUrl } from '../utils/time'
+
+interface BriefingPanelProps {
+  profile: Profile
+  briefing: BriefingResponse | null
+  isLoading: boolean
+  isRecording: boolean
+  error: string | null
+  isPlaying: boolean
+  segmentIndex: number
+  segmentTotal: number
+  autoplayBlocked: boolean
+  onGenerateBriefing: () => void
+  onToggleAudio: () => void
+}
+
+function briefingReadySubtitle(profile: Profile): string {
+  if (profile.kind === 'business' && profile.business_type === 'jewellery') {
+    return 'Live IBJA gold & silver rates, khata summary, and today’s tasks in one spoken update.'
+  }
+  if (profile.kind === 'student') {
+    return 'Top Hacker News AI stories, overdue reminders, and today’s tasks in one spoken update.'
+  }
+  if (profile.kind === 'family') {
+    return 'Overdue items, reminders, and today’s household errands read back to you.'
+  }
+  return 'Khata summary, watchlist, topic updates, and today’s tasks in one spoken update.'
+}
+
+export function BriefingPanel({
+  profile,
+  briefing,
+  isLoading,
+  isRecording,
+  error,
+  isPlaying,
+  segmentIndex,
+  segmentTotal,
+  autoplayBlocked,
+  onGenerateBriefing,
+  onToggleAudio,
+}: BriefingPanelProps) {
+  const hasAudio = Boolean(
+    briefing &&
+      ((briefing.audio_segments && briefing.audio_segments.length > 0) ||
+        briefing.audio_base64),
+  )
+
+  return (
+    <motion.section
+      className="briefing-panel"
+      aria-label={`Morning briefing for ${profile.name}`}
+      initial={{ opacity: 0, y: -4 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.18 }}
+    >
+      <header className="briefing-header">
+        <div className="briefing-title-group">
+          <Sunrise size={16} strokeWidth={2} className="briefing-icon" />
+          <h2 className="briefing-heading">Morning briefing</h2>
+          <span className="briefing-profile-tag">{profile.name}</span>
+          {profile.briefing_time && (
+            <span className="briefing-meta-tag">{profile.briefing_time} IST</span>
+          )}
+          {briefing?.cached && <span className="briefing-meta-tag">cached audio</span>}
+          {isPlaying && segmentTotal > 1 && (
+            <span className="briefing-segment-progress" aria-live="polite">
+              {segmentIndex + 1}/{segmentTotal}
+            </span>
+          )}
+        </div>
+
+        <div className="briefing-header-actions">
+          {briefing && hasAudio && !isLoading && (
+            <button type="button" className="replay-chip" onClick={onToggleAudio}>
+              {isPlaying ? (
+                <>
+                  <Square size={11} fill="currentColor" strokeWidth={2} />
+                  <span>Stop</span>
+                </>
+              ) : (
+                <>
+                  <Play size={12} strokeWidth={2.2} />
+                  <span>{autoplayBlocked ? 'Play briefing' : 'Replay'}</span>
+                </>
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            className={`briefing-button ${isPlaying ? 'is-speaking' : ''}`}
+            onClick={briefing && isPlaying ? onToggleAudio : onGenerateBriefing}
+            disabled={isLoading || isRecording}
+          >
+            {isLoading ? (
+              <>
+                <Loader2 className="icon-spin" size={14} strokeWidth={2} />
+                <span>Preparing...</span>
+              </>
+            ) : briefing ? (
+              <>
+                <RefreshCw size={13} strokeWidth={2} />
+                <span>Refresh briefing</span>
+              </>
+            ) : (
+              <>
+                <Play size={13} fill="currentColor" strokeWidth={2} />
+                <span>Play morning briefing</span>
+              </>
+            )}
+          </button>
+        </div>
+      </header>
+
+      {isLoading ? (
+        <div className="briefing-loading" aria-busy="true">
+          <p className="briefing-loading-caption">
+            Fetching live updates and preparing your spoken briefing for {profile.name}...
+          </p>
+          <div className="briefing-cards-grid">
+            <div className="briefing-skeleton" />
+            <div className="briefing-skeleton" />
+          </div>
+        </div>
+      ) : error ? (
+        <div className="briefing-error-box" role="alert">
+          <AlertCircle size={16} strokeWidth={2} className="error-icon" />
+          <p className="briefing-error-text">{error}</p>
+          <button type="button" className="replay-chip" onClick={onGenerateBriefing}>
+            <RefreshCw size={12} strokeWidth={2} />
+            <span>Try again</span>
+          </button>
+        </div>
+      ) : briefing ? (
+        <div className="briefing-body">
+          {briefing.cards.length === 0 ? (
+            <p className="briefing-empty-note">
+              No external briefing cards for {profile.name} right now.
+            </p>
+          ) : (
+            <div className="briefing-cards-grid">
+              {briefing.cards.map((card, index) => {
+                const fetchedLabel = formatFetchedTime(card.fetched_at)
+                return (
+                  <article key={`${card.title}-${index}`} className="briefing-card">
+                    <div className="briefing-card-top">
+                      <h3 className="briefing-card-title">{card.title}</h3>
+                      {card.stale && <span className="stale-marker">Stale</span>}
+                    </div>
+
+                    <p className="briefing-card-body">{card.body}</p>
+
+                    {card.meta_note && <p className="briefing-card-note">{card.meta_note}</p>}
+
+                    <footer className="briefing-card-footer">
+                      {isSafeHttpUrl(card.source_url) ? (
+                        <a
+                          href={card.source_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="briefing-source-link"
+                        >
+                          <span>{card.source}</span>
+                          <ExternalLink size={11} strokeWidth={2} />
+                        </a>
+                      ) : (
+                        <span className="briefing-source-text">{card.source}</span>
+                      )}
+
+                      {fetchedLabel && (
+                        <span className="briefing-fetched-time">{fetchedLabel}</span>
+                      )}
+                    </footer>
+                  </article>
+                )
+              })}
+            </div>
+          )}
+
+          <div className="briefing-script-block">
+            <div className="briefing-script-label">
+              {briefing.voice_unavailable ? (
+                <>
+                  <VolumeX size={13} strokeWidth={2} />
+                  <span>Written briefing (voice unavailable)</span>
+                </>
+              ) : (
+                <>
+                  <Volume2 size={13} strokeWidth={2} />
+                  <span>Spoken summary</span>
+                </>
+              )}
+            </div>
+            <p className="briefing-script-text">{briefing.spoken_text}</p>
+            {briefing.tts_warning && (
+              <p className="confirmation-warning">{briefing.tts_warning}</p>
+            )}
+          </div>
+        </div>
+      ) : (
+        <p className="briefing-ready-text">{briefingReadySubtitle(profile)}</p>
+      )}
+    </motion.section>
+  )
+}

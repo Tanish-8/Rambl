@@ -1,5 +1,100 @@
 export type WhenBucket = 'today' | 'tomorrow' | 'later'
 export type PriorityLevel = 'high' | 'normal'
+export type BriefingKind = 'bullion' | 'ai-news' | 'topics' | 'tasks-only'
+export type ProfileKind = 'business' | 'student' | 'family'
+export type LanguageMix =
+  | 'te-en'
+  | 'hi-en'
+  | 'hi'
+  | 'en'
+  | 'ta-en'
+  | 'kn-en'
+  | 'mr-en'
+  | 'bn-en'
+export type ScriptMode = 'native' | 'roman'
+export type LedgerKind = 'sale' | 'expense' | 'udhaar_given' | 'udhaar_received'
+
+export interface Profile {
+  id: string
+  name: string
+  kind: ProfileKind
+  owner_name: string
+  business_name: string
+  business_type: string
+  language_mix: LanguageMix
+  script: ScriptMode
+  language_code: string
+  tts_language_code: string
+  tts_speaker: string | null
+  briefing_kind: BriefingKind
+  briefing_topics: string[]
+  vocabulary: string[]
+  watch_items: string[]
+  briefing_time: string | null
+}
+
+export interface ProfileListResponse {
+  profiles: Profile[]
+}
+
+export interface ProfileCreateInput {
+  id?: string | null
+  name: string
+  kind: ProfileKind
+  owner_name?: string
+  business_name?: string
+  business_type?: string
+  language_mix: LanguageMix
+  script: ScriptMode
+  tts_speaker?: string | null
+  briefing_topics?: string[]
+  vocabulary?: string[]
+  watch_items?: string[]
+  briefing_time?: string | null
+}
+
+export type ProfileUpdateInput = Partial<Omit<ProfileCreateInput, 'id'>>
+
+export interface ProfileDraft {
+  id: string | null
+  name: string
+  kind: ProfileKind
+  owner_name: string
+  business_name: string
+  business_type: string
+  language_mix: LanguageMix
+  script: ScriptMode
+  tts_language_code: string
+  tts_speaker: string | null
+  briefing_topics: string[]
+  vocabulary: string[]
+  watch_items: string[]
+  briefing_time: string | null
+}
+
+export interface ProfileFieldDiff {
+  field: string
+  old_value: string
+  new_value: string
+}
+
+export interface ProfileSetupProposalResponse {
+  proposal_id: string
+  mode: 'create' | 'update'
+  target_profile_id: string | null
+  transcript: string
+  proposed: ProfileDraft
+  diff: ProfileFieldDiff[]
+  confirmation_text: string
+  confirmation_audio_base64: string | null
+  audio_mime_type: string
+  tts_warning: string | null
+}
+
+export interface ProfileSetupConfirmResponse {
+  mode: 'create' | 'update'
+  profile: Profile
+}
 
 export interface Task {
   id: number
@@ -9,16 +104,55 @@ export interface Task {
   priority: PriorityLevel
   done: boolean
   created_at: string
+  profile_id: string
+  reminder_at: string | null
+  overdue: boolean
 }
 
 export interface TaskListResponse {
   tasks: Task[]
 }
 
+export interface LedgerEntry {
+  id: number
+  profile_id: string
+  kind: LedgerKind
+  amount_inr: number
+  party_name: string | null
+  note: string
+  created_at: string
+}
+
+export interface PartyBalance {
+  party_name: string
+  outstanding_inr: number
+}
+
+export interface LedgerSummary {
+  today_sales_inr: number
+  yesterday_sales_inr: number
+  today_expenses_inr: number
+  total_udhaar_outstanding_inr: number
+  udhaar_by_party: PartyBalance[]
+}
+
+export interface LedgerListResponse {
+  profile_id: string
+  entries: LedgerEntry[]
+  summary: LedgerSummary
+}
+
+export interface DuesReminderDraftResponse {
+  party_name: string
+  outstanding_inr: number
+  draft_text: string
+}
+
 export interface VoiceTasksResponse {
   transcript: string
   language_code: string | null
   tasks: Task[]
+  ledger_entries: LedgerEntry[]
   confirmation_text: string
   confirmation_audio_base64: string | null
   audio_mime_type: string
@@ -31,6 +165,29 @@ export interface DigestResponse {
   audio_base64: string | null
   audio_mime_type: string
   cached: boolean
+  profile_id: string
+}
+
+export interface BriefingCard {
+  title: string
+  body: string
+  source: string
+  source_url: string | null
+  fetched_at: string | null
+  stale: boolean
+  meta_note: string | null
+}
+
+export interface BriefingResponse {
+  profile_id: string
+  cards: BriefingCard[]
+  spoken_text: string
+  audio_base64: string | null
+  audio_segments: string[]
+  audio_mime_type: string
+  cached: boolean
+  voice_unavailable: boolean
+  tts_warning: string | null
 }
 
 export interface DeleteResponse {

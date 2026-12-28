@@ -2,16 +2,371 @@
 
 from __future__ import annotations
 
+import re
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from backend.languages import LanguageMix, ProfileKind, ScriptMode, get_language_spec
+from backend.time_utils import normalize_reminder_at
 
 WhenBucket = Literal["today", "tomorrow", "later"]
 PriorityLevel = Literal["high", "normal"]
+BriefingKind = Literal["bullion", "ai-news", "topics", "tasks-only"]
+LedgerKind = Literal["sale", "expense", "udhaar_given", "udhaar_received"]
 
 MAX_TASK_TITLE_LEN = 200
 MAX_DUE_HINT_LEN = 80
 MAX_TEXT_INPUT_LEN = 2000
+MAX_LEDGER_AMOUNT_INR = 100_000_000  # 10 crore cap
+DEFAULT_PROFILE_ID = "student"
+
+_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+_BUSINESS_TYPE_RE = re.compile(r"^[a-z0-9-]{0,40}$")
+_SPEAKER_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+_HHMM_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+_URL_SCHEME_RE = re.compile(r"https?://|://", re.IGNORECASE)
+
+
+def _clean_string_list(
+    value: object, *, max_items: int, max_len: int, strip_urls: bool = True
+) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        items = [part.strip() for part in value.split(",")]
+    elif isinstance(value, list):
+        items = [str(part).strip() for part in value if isinstance(part, str)]
+    else:
+        raise ValueError("Expected a list of strings")
+
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        compact = " ".join(item.split()).strip()
+        if not compact:
+            continue
+        if strip_urls and _URL_SCHEME_RE.search(compact):
+            continue
+        compact = compact[:max_len]
+        key = compact.lower()
+        if key not in seen:
+            seen.add(key)
+            cleaned.append(compact)
+        if len(cleaned) >= max_items:
+            break
+    return cleaned
+
+
+def derive_profile_slug(raw: str) -> str:
+    """Convert a space or business name into a safe lowercase slug."""
+    lowered = re.sub(r"[^a-z0-9]+", "-", raw.strip().lower()).strip("-")
+    if not lowered:
+        return "space"
+    return lowered[:40].rstrip("-") or "space"
+
+
+def infer_briefing_kind(kind: ProfileKind, business_type: str) -> BriefingKind:
+    """Compute briefing routing kind from generalized space kind & business_type."""
+    if kind == "business" and business_type == "jewellery":
+        return "bullion"
+    if kind == "student":
+        return "ai-news"
+    if kind == "family":
+        return "tasks-only"
+    return "topics"
+
+
+class ProfileOut(BaseModel):
+    """Generalized profile / space returned by /api/profiles."""
+
+    id: str
+    name: str
+    kind: ProfileKind = "business"
+    owner_name: str = ""
+    business_name: str = ""
+    business_type: str = ""
+    language_mix: LanguageMix = "te-en"
+    script: ScriptMode = "native"
+    language_code: str = "te-IN"
+    tts_language_code: str = "te-IN"
+    tts_speaker: str | None = None
+    briefing_kind: BriefingKind = "topics"
+    briefing_topics: list[str] = Field(default_factory=list)
+    vocabulary: list[str] = Field(default_factory=list)
+    watch_items: list[str] = Field(default_factory=list)
+    briefing_time: str | None = None
+
+
+class ProfileListResponse(BaseModel):
+    """Response for GET /api/profiles."""
+
+    profiles: list[ProfileOut]
+
+
+class ProfileCreateRequest(BaseModel):
+    """Validated payload for POST /api/profiles."""
+
+    id: str | None = None
+    name: str = Field(..., min_length=1, max_length=80)
+    kind: ProfileKind = "business"
+    owner_name: str = Field(default="", max_length=80)
+    business_name: str = Field(default="", max_length=80)
+    business_type: str = Field(default="", max_length=40)
+    language_mix: LanguageMix = "te-en"
+    script: ScriptMode = "native"
+    tts_speaker: str | None = None
+    briefing_topics: list[str] = Field(default_factory=list)
+    vocabulary: list[str] = Field(default_factory=list)
+    watch_items: list[str] = Field(default_factory=list)
+    briefing_time: str | None = None
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def _clean_id(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("id must be a string")
+        cleaned = value.strip().lower()
+        if not cleaned:
+            return None
+        if not _SLUG_RE.match(cleaned):
+            raise ValueError("id must be lowercase letters, numbers, or hyphens (1-40 chars).")
+        return cleaned
+
+    @field_validator("name", "owner_name", "business_name", mode="before")
+    @classmethod
+    def _clean_text_field(cls, value: object) -> str:
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise ValueError("Expected a string")
+        return " ".join(value.split()).strip()[:80]
+
+    @field_validator("business_type", mode="before")
+    @classmethod
+    def _clean_business_type(cls, value: object) -> str:
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise ValueError("business_type must be a string")
+        cleaned = re.sub(r"\s+", "-", value.strip().lower())
+        if not _BUSINESS_TYPE_RE.match(cleaned):
+            raise ValueError("business_type must be a lowercase slug (letters, numbers, hyphens).")
+        return cleaned
+
+    @field_validator("tts_speaker", mode="before")
+    @classmethod
+    def _clean_speaker(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("tts_speaker must be a string")
+        cleaned = value.strip().lower()
+        if not cleaned:
+            return None
+        if not _SPEAKER_RE.match(cleaned):
+            raise ValueError("tts_speaker must be lowercase letters, digits, or underscores.")
+        return cleaned
+
+    @field_validator("briefing_topics", mode="before")
+    @classmethod
+    def _clean_topics(cls, value: object) -> list[str]:
+        return _clean_string_list(value, max_items=10, max_len=40)
+
+    @field_validator("vocabulary", mode="before")
+    @classmethod
+    def _clean_vocab(cls, value: object) -> list[str]:
+        return _clean_string_list(value, max_items=30, max_len=40)
+
+    @field_validator("watch_items", mode="before")
+    @classmethod
+    def _clean_watch(cls, value: object) -> list[str]:
+        return _clean_string_list(value, max_items=10, max_len=80)
+
+    @field_validator("briefing_time", mode="before")
+    @classmethod
+    def _clean_briefing_time(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("briefing_time must be HH:MM")
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if not _HHMM_RE.match(cleaned):
+            raise ValueError("briefing_time must be in HH:MM 24-hour IST format.")
+        return cleaned
+
+    @model_validator(mode="after")
+    def _check_name(self) -> ProfileCreateRequest:
+        if not self.name:
+            raise ValueError("name must not be empty.")
+        return self
+
+
+class ProfileUpdateRequest(BaseModel):
+    """Partial update payload for PATCH /api/profiles/{id}."""
+
+    name: str | None = None
+    kind: ProfileKind | None = None
+    owner_name: str | None = None
+    business_name: str | None = None
+    business_type: str | None = None
+    language_mix: LanguageMix | None = None
+    script: ScriptMode | None = None
+    tts_speaker: str | None = None
+    briefing_topics: list[str] | None = None
+    vocabulary: list[str] | None = None
+    watch_items: list[str] | None = None
+    briefing_time: str | None = None
+
+    @field_validator("name", "owner_name", "business_name", mode="before")
+    @classmethod
+    def _clean_text_field(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("Expected a string")
+        return " ".join(value.split()).strip()[:80]
+
+    @field_validator("business_type", mode="before")
+    @classmethod
+    def _clean_business_type(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("business_type must be a string")
+        cleaned = re.sub(r"\s+", "-", value.strip().lower())
+        if not _BUSINESS_TYPE_RE.match(cleaned):
+            raise ValueError("business_type must be a lowercase slug.")
+        return cleaned
+
+    @field_validator("tts_speaker", mode="before")
+    @classmethod
+    def _clean_speaker(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("tts_speaker must be a string")
+        cleaned = value.strip().lower()
+        if not cleaned:
+            return None
+        if not _SPEAKER_RE.match(cleaned):
+            raise ValueError("tts_speaker must be lowercase letters, digits, or underscores.")
+        return cleaned
+
+    @field_validator("briefing_topics", mode="before")
+    @classmethod
+    def _clean_topics(cls, value: object) -> list[str] | None:
+        if value is None:
+            return None
+        return _clean_string_list(value, max_items=10, max_len=40)
+
+    @field_validator("vocabulary", mode="before")
+    @classmethod
+    def _clean_vocab(cls, value: object) -> list[str] | None:
+        if value is None:
+            return None
+        return _clean_string_list(value, max_items=30, max_len=40)
+
+    @field_validator("watch_items", mode="before")
+    @classmethod
+    def _clean_watch(cls, value: object) -> list[str] | None:
+        if value is None:
+            return None
+        return _clean_string_list(value, max_items=10, max_len=80)
+
+    @field_validator("briefing_time", mode="before")
+    @classmethod
+    def _clean_briefing_time(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("briefing_time must be HH:MM")
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if not _HHMM_RE.match(cleaned):
+            raise ValueError("briefing_time must be in HH:MM 24-hour IST format.")
+        return cleaned
+
+    @model_validator(mode="after")
+    def _check_non_empty(self) -> ProfileUpdateRequest:
+        if not self.model_fields_set:
+            raise ValueError("Provide at least one profile field to update.")
+        if "name" in self.model_fields_set and not self.name:
+            raise ValueError("name must not be empty.")
+        return self
+
+
+class ProfileDeleteResponse(BaseModel):
+    """Response for DELETE /api/profiles/{id}."""
+
+    deleted: bool
+    id: str
+
+
+class ProfileDraft(BaseModel):
+    """Proposed space configuration returned by POST /api/profile-setup before confirmation."""
+
+    id: str | None = None
+    name: str
+    kind: ProfileKind = "business"
+    owner_name: str = ""
+    business_name: str = ""
+    business_type: str = ""
+    language_mix: LanguageMix = "te-en"
+    script: ScriptMode = "native"
+    tts_language_code: str = "te-IN"
+    tts_speaker: str | None = None
+    briefing_topics: list[str] = Field(default_factory=list)
+    vocabulary: list[str] = Field(default_factory=list)
+    watch_items: list[str] = Field(default_factory=list)
+    briefing_time: str | None = None
+
+    @model_validator(mode="after")
+    def _sync_tts_lang(self) -> ProfileDraft:
+        self.tts_language_code = get_language_spec(self.language_mix).tts_language_code
+        return self
+
+
+class ProfileFieldDiff(BaseModel):
+    """Single field change when editing an existing space by voice/text."""
+
+    field: str
+    old_value: str
+    new_value: str
+
+
+class ProfileSetupProposalResponse(BaseModel):
+    """Response for POST /api/profile-setup (nothing saved until confirm)."""
+
+    proposal_id: str
+    mode: Literal["create", "update"]
+    target_profile_id: str | None = None
+    transcript: str
+    proposed: ProfileDraft
+    diff: list[ProfileFieldDiff] = Field(default_factory=list)
+    confirmation_text: str
+    confirmation_audio_base64: str | None = None
+    audio_mime_type: str = "audio/wav"
+    tts_warning: str | None = None
+
+
+class ProfileSetupConfirmRequest(BaseModel):
+    """Request for POST /api/profile-setup/confirm."""
+
+    proposal_id: str = Field(..., min_length=1, max_length=120)
+    override: ProfileCreateRequest | None = None
+
+
+class ProfileSetupConfirmResponse(BaseModel):
+    """Response for POST /api/profile-setup/confirm."""
+
+    mode: Literal["create", "update"]
+    profile: ProfileOut
 
 
 class ExtractedTask(BaseModel):
@@ -21,6 +376,7 @@ class ExtractedTask(BaseModel):
     when: WhenBucket = "later"
     due_hint: str = Field(default="", max_length=MAX_DUE_HINT_LEN)
     priority: PriorityLevel = "normal"
+    reminder_at: str | None = None
 
     @field_validator("title", mode="before")
     @classmethod
@@ -57,6 +413,153 @@ class ExtractedTask(BaseModel):
             raise ValueError("priority must be a string")
         return value.strip().lower()
 
+    @field_validator("reminder_at", mode="before")
+    @classmethod
+    def _clean_reminder_at(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            return None
+        try:
+            return normalize_reminder_at(value)
+        except ValueError:
+            return None
+
+
+class ExtractedLedgerEntry(BaseModel):
+    """Khata ledger entry extracted from a business rambl."""
+
+    kind: LedgerKind
+    amount_inr: int | None = None
+    party_name: str | None = None
+    note: str = ""
+
+    @field_validator("kind", mode="before")
+    @classmethod
+    def _clean_kind(cls, value: object) -> str:
+        if not isinstance(value, str):
+            raise ValueError("kind must be a string")
+        return value.strip().lower()
+
+    @field_validator("amount_inr", mode="before")
+    @classmethod
+    def _clean_amount(cls, value: object) -> int | None:
+        if value is None or isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value if 0 < value <= MAX_LEDGER_AMOUNT_INR else None
+        if isinstance(value, float):
+            rounded = int(round(value))
+            return rounded if 0 < rounded <= MAX_LEDGER_AMOUNT_INR else None
+        if isinstance(value, str):
+            digits = value.replace(",", "").replace("₹", "").strip()
+            try:
+                parsed = int(round(float(digits)))
+            except ValueError:
+                return None
+            return parsed if 0 < parsed <= MAX_LEDGER_AMOUNT_INR else None
+        return None
+
+    @field_validator("party_name", mode="before")
+    @classmethod
+    def _clean_party(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            return None
+        cleaned = " ".join(value.split()).strip()[:80]
+        return cleaned or None
+
+    @field_validator("note", mode="before")
+    @classmethod
+    def _clean_note(cls, value: object) -> str:
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            return ""
+        return " ".join(value.split()).strip()[:200]
+
+
+class LedgerCreateRequest(BaseModel):
+    """Request body for POST /api/ledger."""
+
+    profile_id: str = Field(..., min_length=1, max_length=40)
+    kind: LedgerKind
+    amount_inr: int = Field(..., gt=0, le=MAX_LEDGER_AMOUNT_INR)
+    party_name: str | None = Field(default=None, max_length=80)
+    note: str = Field(default="", max_length=200)
+
+    @field_validator("party_name", mode="before")
+    @classmethod
+    def _clean_party(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("party_name must be a string")
+        cleaned = " ".join(value.split()).strip()[:80]
+        return cleaned or None
+
+    @field_validator("note", mode="before")
+    @classmethod
+    def _clean_note(cls, value: object) -> str:
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise ValueError("note must be a string")
+        return " ".join(value.split()).strip()[:200]
+
+
+class LedgerEntryOut(BaseModel):
+    """Persisted khata ledger entry."""
+
+    id: int
+    profile_id: str
+    kind: LedgerKind
+    amount_inr: int
+    party_name: str | None = None
+    note: str = ""
+    created_at: str
+
+
+class PartyBalance(BaseModel):
+    """Outstanding udhaar balance for one party."""
+
+    party_name: str
+    outstanding_inr: int
+
+
+class LedgerSummary(BaseModel):
+    """Deterministic khata totals for a business space."""
+
+    today_sales_inr: int = 0
+    yesterday_sales_inr: int = 0
+    today_expenses_inr: int = 0
+    total_udhaar_outstanding_inr: int = 0
+    udhaar_by_party: list[PartyBalance] = Field(default_factory=list)
+
+
+class LedgerListResponse(BaseModel):
+    """Response for GET /api/ledger?profile_id=..."""
+
+    profile_id: str
+    entries: list[LedgerEntryOut]
+    summary: LedgerSummary
+
+
+class DuesReminderDraftRequest(BaseModel):
+    """Request for POST /api/ledger/reminder-draft."""
+
+    profile_id: str = Field(..., min_length=1, max_length=40)
+    party_name: str = Field(..., min_length=1, max_length=80)
+
+
+class DuesReminderDraftResponse(BaseModel):
+    """Polite text-only dues reminder draft for copy/paste."""
+
+    party_name: str
+    outstanding_inr: int
+    draft_text: str
+
 
 class TaskOut(BaseModel):
     """Persisted task returned by the API."""
@@ -68,6 +571,9 @@ class TaskOut(BaseModel):
     priority: PriorityLevel
     done: bool
     created_at: str
+    profile_id: str = DEFAULT_PROFILE_ID
+    reminder_at: str | None = None
+    overdue: bool = False
 
 
 class TaskListResponse(BaseModel):
@@ -77,15 +583,34 @@ class TaskListResponse(BaseModel):
 
 
 class TaskPatchRequest(BaseModel):
-    """Request body for PATCH /api/tasks/{id}."""
+    """Request body for PATCH /api/tasks/{id} to toggle done or set/clear reminder_at."""
 
-    done: bool
+    done: bool | None = None
+    reminder_at: str | None = None
+
+    @field_validator("reminder_at", mode="before")
+    @classmethod
+    def _validate_reminder_at(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("reminder_at must be an ISO-8601 string or null")
+        return normalize_reminder_at(value)
+
+    @model_validator(mode="after")
+    def _require_at_least_one_field(self) -> TaskPatchRequest:
+        if "done" not in self.model_fields_set and "reminder_at" not in self.model_fields_set:
+            raise ValueError("Provide at least one field to update: done or reminder_at.")
+        if "done" in self.model_fields_set and self.done is None:
+            raise ValueError("done must be a boolean.")
+        return self
 
 
 class TextTasksRequest(BaseModel):
     """Request body for POST /api/text-tasks."""
 
     text: str = Field(..., min_length=1, max_length=MAX_TEXT_INPUT_LEN)
+    profile_id: str = DEFAULT_PROFILE_ID
 
     @field_validator("text")
     @classmethod
@@ -95,6 +620,14 @@ class TextTasksRequest(BaseModel):
             raise ValueError("Please enter a note to extract tasks from.")
         return cleaned
 
+    @field_validator("profile_id")
+    @classmethod
+    def _strip_profile_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("profile_id must not be empty.")
+        return cleaned
+
 
 class VoiceTasksResponse(BaseModel):
     """Response for POST /api/voice-tasks and POST /api/text-tasks."""
@@ -102,11 +635,26 @@ class VoiceTasksResponse(BaseModel):
     transcript: str
     language_code: str | None = None
     tasks: list[TaskOut]
+    ledger_entries: list[LedgerEntryOut] = Field(default_factory=list)
     confirmation_text: str
     confirmation_audio_base64: str | None = None
     audio_mime_type: str = "audio/wav"
     fallback_used: bool = False
     tts_warning: str | None = None
+
+
+class DigestRequest(BaseModel):
+    """Optional request body for POST /api/digest."""
+
+    profile_id: str = DEFAULT_PROFILE_ID
+
+    @field_validator("profile_id")
+    @classmethod
+    def _strip_profile_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("profile_id must not be empty.")
+        return cleaned
 
 
 class DigestResponse(BaseModel):
@@ -116,10 +664,51 @@ class DigestResponse(BaseModel):
     audio_base64: str | None = None
     audio_mime_type: str = "audio/wav"
     cached: bool = False
+    profile_id: str = DEFAULT_PROFILE_ID
+
+
+class BriefingRequest(BaseModel):
+    """Request body for POST /api/briefing."""
+
+    profile_id: str
+
+    @field_validator("profile_id")
+    @classmethod
+    def _strip_profile_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("profile_id is required.")
+        return cleaned
+
+
+class BriefingCard(BaseModel):
+    """Individual card displayed inside the Morning Briefing panel."""
+
+    title: str
+    body: str
+    source: str
+    source_url: str | None = None
+    fetched_at: str | None = None
+    stale: bool = False
+    meta_note: str | None = None
+
+
+class BriefingResponse(BaseModel):
+    """Response for POST /api/briefing."""
+
+    profile_id: str
+    cards: list[BriefingCard]
+    spoken_text: str
+    audio_base64: str | None = None
+    audio_segments: list[str] = Field(default_factory=list)
+    audio_mime_type: str = "audio/wav"
+    cached: bool = False
+    voice_unavailable: bool = False
+    tts_warning: str | None = None
 
 
 class DeleteResponse(BaseModel):
-    """Response for DELETE /api/tasks/{id}."""
+    """Response for DELETE /api/tasks/{id} and DELETE /api/ledger/{id}."""
 
     deleted: bool
     id: int
