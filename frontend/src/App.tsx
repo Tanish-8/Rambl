@@ -473,7 +473,7 @@ export default function App() {
         const msg =
           err instanceof ApiRequestError
             ? err.message
-            : 'Could not reach the Rambl server on port 8010. Start the backend and try again.'
+            : 'Could not reach the Rambl server. If waking from sleep, wait a moment and retry.'
         setBootError(msg)
         setBootState('error')
       }

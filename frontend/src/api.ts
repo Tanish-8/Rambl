@@ -38,7 +38,12 @@ import type {
   VoiceTasksResponse,
 } from './types'
 
-const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? 'http://127.0.0.1:8010'
+const RAW_API_BASE = (import.meta.env.VITE_API_BASE as string | undefined)?.trim()
+const API_BASE = RAW_API_BASE
+  ? RAW_API_BASE.replace(/\/+$/, '')
+  : import.meta.env.DEV
+    ? 'http://127.0.0.1:8010'
+    : ''
 
 export class ApiRequestError extends Error {
   status: number

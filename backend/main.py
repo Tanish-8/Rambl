@@ -12,7 +12,8 @@ from contextlib import asynccontextmanager
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
@@ -140,17 +141,35 @@ ALLOWED_AUDIO_MIME_EXTENSIONS: dict[str, str] = {
 UPLOAD_CHUNK_SIZE = 64 * 1024  # 64 KB
 
 
+API_CONTENT_SECURITY_POLICY = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+SPA_CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "media-src 'self' blob:; "
+    "connect-src 'self'; "
+    "font-src 'self' data:; "
+    "object-src 'none'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+
+
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
-    """Attach baseline security headers to every API response."""
+    """Attach baseline security headers to API and single-origin SPA responses."""
 
     async def dispatch(self, request: Request, call_next) -> Response:  # type: ignore[override]
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
-        )
+        path = request.url.path
+        if path == "/api" or path.startswith("/api/"):
+            response.headers["Content-Security-Policy"] = API_CONTENT_SECURITY_POLICY
+        else:
+            response.headers["Content-Security-Policy"] = SPA_CONTENT_SECURITY_POLICY
         return response
 
 
@@ -2003,6 +2022,35 @@ def create_app(
             voice_unavailable=voice_unavailable,
             tts_warning=tts_warning,
         )
+
+    # ---- Single-Origin Frontend Static Files & SPA Fallback (when frontend/dist exists) ----
+
+    dist_cfg = app_settings.frontend_dist_dir
+    if dist_cfg is not None:
+        dist_root = dist_cfg.resolve()
+        index_file = dist_root / "index.html"
+        if index_file.is_file():
+            assets_dir = dist_root / "assets"
+            if assets_dir.is_dir():
+                application.mount(
+                    "/assets",
+                    StaticFiles(directory=str(assets_dir)),
+                    name="frontend_assets",
+                )
+
+            @application.get("/{full_path:path}", include_in_schema=False)
+            async def serve_spa(full_path: str) -> FileResponse:
+                normalized = full_path.lstrip("/")
+                if normalized == "api" or normalized.startswith("api/"):
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Not found.",
+                    )
+                if normalized and ".." not in normalized.split("/"):
+                    candidate = (dist_root / normalized).resolve()
+                    if candidate.is_relative_to(dist_root) and candidate.is_file():
+                        return FileResponse(candidate)
+                return FileResponse(index_file, media_type="text/html")
 
     return application
 

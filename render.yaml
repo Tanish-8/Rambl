@@ -1,0 +1,24 @@
+# Render Blueprint for single-service Rambl deployment (FastAPI + built React SPA).
+# Deploy: Render Dashboard -> New -> Blueprint -> connect GitHub repo -> set secret env vars.
+services:
+  - type: web
+    name: rambl
+    runtime: python
+    plan: free
+    branch: master
+    healthCheckPath: /api/health
+    buildCommand: uv sync --frozen --no-dev && npm --prefix frontend ci && npm --prefix frontend run build
+    startCommand: uv run --no-dev --no-sync uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-8010}
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.14.0"
+      - key: NODE_VERSION
+        value: "26.5.0"
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: SARVAM_TTS_MODEL
+        sync: false
+      - key: SARVAM_TTS_SPEAKER
+        sync: false
+      - key: RAMBL_DEMO_MODE
+        value: "false"

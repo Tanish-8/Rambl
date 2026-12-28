@@ -4,6 +4,14 @@
 
 Rambl is a single-page, voice-first task capture, khata ledger, and morning briefing MVP built for multilingual Indian code-mixing across all 11 Sarvam TTS/Translate languages (Telugu, Hindi, English, Tamil, Kannada, Marathi, Bengali, Gujarati, Punjabi, Malayalam, and Odia). Speak naturally for up to 25 seconds, see your raw code-mixed transcript, manage multiple customizable spaces (business, student, family), track business sales/expenses/udhaar by voice, and listen to chunked spoken briefings and digests in each space's configured language and script.
 
+## Live Demo
+
+- **Live URL:** `https://<your-render-service>.onrender.com` *(placeholder — replace after deploying via `render.yaml`)*
+- **Honest free-tier limits:**
+  - **Cold start:** Render free web services spin down after inactivity; the first load after sleep takes ~30 seconds.
+  - **Ephemeral SQLite disk:** The free tier does not persist local disk across restarts or redeploys, so demo tasks, khata, goals, and family spaces reset on service restart (configure `RAMBL_DB_PATH` if you attach a persistent disk later).
+  - **Family notifications:** In-app toasts and board sync arrive via 20-second polling while the browser tab is open; background web push is out of hackathon scope.
+
 ## Stack
 
 - **Backend:** FastAPI + Python + official `sarvamai` async SDK (`saaras:v4` codemix STT, `sarvam-105b-conversations` extraction/setup/digest/briefing, `sarvam-prism` Decisions intent routing, `mayura:v1` display translation with SQLite cache, Document AI `doc_ai.extract` bill/notice scanning, and chunked Bulbul TTS with `bulbul:v4-flash` fallback) + `httpx` allowlisted live data fetchers (IBJA bullion via India API with GoldPrice.earth fallback, Hacker News Algolia) + stdlib `sqlite3` (parameterized queries only) + `slowapi` rate limiting.
@@ -26,6 +34,9 @@ Required / optional variables in `backend/.env`:
 - `SARVAM_TTS_SPEAKER` (optional) — leave blank to use `kavitha_te_conversation` on `bulbul:v4-flash` (`te-IN`).
 - `RAMBL_ENABLE_TRANSLATE`, `RAMBL_ENABLE_DOC_AI`, `RAMBL_ENABLE_PRISM`, `RAMBL_ENABLE_FAMILY` (optional, default `true`) — feature flags for Mayura Translate, Document AI bill/notice scanning, Sarvam Prism intent routing, and Family space sharing, each with graceful fallback.
 - `RAMBL_DEMO_MODE` (optional, default `false`) — when set to `true` locally, exposes an Admin **Reset demo data** button (with confirmation dialog) to wipe and re-seed clean demo spaces; returns HTTP 404 when off.
+- `PORT` (optional, default `8010`) — HTTP port (Render sets this automatically).
+- `RAMBL_DB_PATH` (optional, default `backend/rambl.db`) — SQLite database file path.
+- `RAMBL_CORS_ORIGINS` (optional, default `http://localhost:5173,http://127.0.0.1:5173`) — comma-separated CORS origin allowlist (wildcards rejected; not needed when served single-origin by FastAPI).
 
 Never place API keys or backend env vars in `frontend/`.
 
@@ -60,6 +71,31 @@ npm run dev
 ```
 
 Open `http://localhost:5173`.
+
+### 4. Single-origin production mode locally (without Vite)
+
+Build the frontend once and let FastAPI serve `frontend/dist` directly on port **8010**:
+
+```bash
+cd frontend && npm run build && cd ..
+uv run uvicorn backend.main:app --host 127.0.0.1 --port 8010
+```
+
+Open `http://127.0.0.1:8010`.
+
+## Deploy on Render (Single Service Blueprint)
+
+Rambl ships with a [`render.yaml`](render.yaml) Blueprint so one Render free web service builds the React frontend and serves both the SPA and `/api/*` from FastAPI on a single origin:
+
+1. Sign in to [Render](https://render.com) with GitHub.
+2. Click **New → Blueprint** and select the `Tanish-8/Rambl` repository (`master` branch).
+3. Enter the prompted secret environment variables (from your local `backend/.env` — never commit or paste them in chat):
+   - `SARVAM_API_KEY` (required)
+   - `SARVAM_TTS_MODEL` (optional; leave blank for `bulbul:v4-flash`)
+   - `SARVAM_TTS_SPEAKER` (optional)
+4. Keep `RAMBL_DEMO_MODE=false` in production (so `/api/admin/demo-reset` returns HTTP 404).
+5. Click **Apply / Deploy**. Render runs `GET /api/health` unauthenticated to verify readiness.
+6. Update the **Live Demo** URL at the top of this README once deployed.
 
 ## Spaces, Admin Voice Setup & Khata
 

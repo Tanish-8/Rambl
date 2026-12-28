@@ -16,6 +16,8 @@ DEFAULT_TTS_MODEL = "bulbul:v4-flash"
 DEFAULT_FLASH_TELUGU_SPEAKER = "kavitha_te_conversation"
 DEFAULT_TTS_LANGUAGE = "te-IN"
 DEFAULT_DB_PATH = BACKEND_DIR / "rambl.db"
+DEFAULT_FRONTEND_DIST_DIR = REPO_ROOT / "frontend" / "dist"
+DEFAULT_PORT = 8010
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
 MAX_DOCUMENT_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB
 
@@ -25,6 +27,36 @@ ALLOWED_CORS_ORIGINS: tuple[str, ...] = (
 )
 
 TtsModelKind = Literal["beta", "flash"]
+
+
+def parse_port_env(raw: str | None, default: int = DEFAULT_PORT) -> int:
+    """Parse PORT environment variable into a valid TCP port (1..65535)."""
+    if raw is None or not raw.strip():
+        return default
+    try:
+        parsed = int(raw.strip())
+    except ValueError:
+        return default
+    return parsed if 1 <= parsed <= 65535 else default
+
+
+def parse_cors_origins_env(
+    raw: str | None,
+    default: tuple[str, ...] = ALLOWED_CORS_ORIGINS,
+) -> tuple[str, ...]:
+    """Parse comma-separated RAMBL_CORS_ORIGINS, rejecting wildcards."""
+    if raw is None or not raw.strip():
+        return default
+    origins: list[str] = []
+    for part in raw.split(","):
+        cleaned = part.strip().rstrip("/")
+        if not cleaned or cleaned == "*":
+            continue
+        if not (cleaned.startswith("http://") or cleaned.startswith("https://")):
+            continue
+        if cleaned not in origins:
+            origins.append(cleaned)
+    return tuple(origins) if origins else default
 
 
 def _parse_bool_env(name: str, default: bool = True) -> bool:
@@ -55,6 +87,8 @@ class Settings:
     sarvam_tts_model_raw: str | None = field(default=None, repr=False)
     sarvam_tts_speaker: str | None = None
     db_path: Path = DEFAULT_DB_PATH
+    frontend_dist_dir: Path | None = DEFAULT_FRONTEND_DIST_DIR
+    port: int = DEFAULT_PORT
     cors_origins: tuple[str, ...] = ALLOWED_CORS_ORIGINS
     rate_limit: str = "20/minute"
     max_upload_bytes: int = MAX_UPLOAD_BYTES
@@ -72,12 +106,22 @@ class Settings:
         raw_tts_speaker = os.getenv("SARVAM_TTS_SPEAKER", "").strip() or None
         db_override = os.getenv("RAMBL_DB_PATH", "").strip()
         db_path = Path(db_override) if db_override else DEFAULT_DB_PATH
+        dist_override = os.getenv("RAMBL_FRONTEND_DIST", "").strip()
+        frontend_dist_dir = Path(dist_override) if dist_override else DEFAULT_FRONTEND_DIST_DIR
+        port = parse_port_env(os.getenv("PORT"), DEFAULT_PORT)
+        cors_origins = parse_cors_origins_env(
+            os.getenv("RAMBL_CORS_ORIGINS"),
+            ALLOWED_CORS_ORIGINS,
+        )
         rate_limit = os.getenv("RAMBL_RATE_LIMIT", "20/minute").strip() or "20/minute"
         return cls(
             sarvam_api_key=api_key,
             sarvam_tts_model_raw=raw_tts_model,
             sarvam_tts_speaker=raw_tts_speaker,
             db_path=db_path,
+            frontend_dist_dir=frontend_dist_dir,
+            port=port,
+            cors_origins=cors_origins,
             rate_limit=rate_limit,
             enable_translate=_parse_bool_env("RAMBL_ENABLE_TRANSLATE", True),
             enable_doc_ai=_parse_bool_env("RAMBL_ENABLE_DOC_AI", True),
