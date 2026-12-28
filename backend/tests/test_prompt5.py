@@ -614,12 +614,11 @@ def test_prism_mixed_intent_routes_prompt_and_redacts_transcript_from_logs(
         ],
     )
 
-    with caplog.at_level(logging.INFO):
-        with _build_client(tmp_path, fake) as client:
-            resp = client.post(
-                "/api/text-tasks",
-                json={"text": secret_note, "profile_id": "jewellery"},
-            )
+    with caplog.at_level(logging.INFO), _build_client(tmp_path, fake) as client:
+        resp = client.post(
+            "/api/text-tasks",
+            json={"text": secret_note, "profile_id": "jewellery"},
+        )
 
     assert resp.status_code == 200
     data = resp.json()

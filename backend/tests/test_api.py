@@ -274,20 +274,22 @@ def test_tts_model_unset_uses_flash_default_and_telugu_persona(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     fake = FakeSarvamClient()
-    with caplog.at_level(logging.INFO):
-        with _build_test_client(tmp_path, fake, tts_model_raw=None, tts_speaker=None) as client:
-            health = client.get("/api/health").json()
-            assert health["tts_model_kind"] == "flash"
+    with (
+        caplog.at_level(logging.INFO),
+        _build_test_client(tmp_path, fake, tts_model_raw=None, tts_speaker=None) as client,
+    ):
+        health = client.get("/api/health").json()
+        assert health["tts_model_kind"] == "flash"
 
-            resp = client.post("/api/text-tasks", json={"text": "ivvala standup"})
-            assert resp.status_code == 200
+        resp = client.post("/api/text-tasks", json={"text": "ivvala standup"})
+        assert resp.status_code == 200
 
-            assert len(fake.tts_calls) == 1
-            tts_call = fake.tts_calls[0]
-            assert tts_call["model"] == DEFAULT_TTS_MODEL
-            assert tts_call["language_code"] == "te-IN"
-            assert tts_call["speaker"] == DEFAULT_FLASH_TELUGU_SPEAKER
-            assert "tts_model: flash" in caplog.text
+        assert len(fake.tts_calls) == 1
+        tts_call = fake.tts_calls[0]
+        assert tts_call["model"] == DEFAULT_TTS_MODEL
+        assert tts_call["language_code"] == "te-IN"
+        assert tts_call["speaker"] == DEFAULT_FLASH_TELUGU_SPEAKER
+        assert "tts_model: flash" in caplog.text
 
 
 def test_tts_model_env_passed_through_and_never_in_logs_or_responses(
@@ -295,28 +297,30 @@ def test_tts_model_env_passed_through_and_never_in_logs_or_responses(
 ) -> None:
     secret_env_model = "bulbul:private-beta-canary-42"
     fake = FakeSarvamClient()
-    with caplog.at_level(logging.DEBUG):
-        with _build_test_client(
+    with (
+        caplog.at_level(logging.DEBUG),
+        _build_test_client(
             tmp_path, fake, tts_model_raw=secret_env_model, tts_speaker=None
-        ) as client:
-            health_resp = client.get("/api/health")
-            text_resp = client.post("/api/text-tasks", json={"text": "ivvala demo prep"})
-            digest_resp = client.post("/api/digest")
+        ) as client,
+    ):
+        health_resp = client.get("/api/health")
+        text_resp = client.post("/api/text-tasks", json={"text": "ivvala demo prep"})
+        digest_resp = client.post("/api/digest")
 
-            assert health_resp.status_code == 200
-            assert text_resp.status_code == 200
-            assert digest_resp.status_code == 200
+        assert health_resp.status_code == 200
+        assert text_resp.status_code == 200
+        assert digest_resp.status_code == 200
 
-            # Env model passed through; speaker omitted when unset for non-flash model
-            assert fake.tts_calls[0]["model"] == secret_env_model
-            assert "speaker" not in fake.tts_calls[0]
+        # Env model passed through; speaker omitted when unset for non-flash model
+        assert fake.tts_calls[0]["model"] == secret_env_model
+        assert "speaker" not in fake.tts_calls[0]
 
-            # Raw model value must NEVER appear in logs or any HTTP response
-            assert secret_env_model not in caplog.text
-            assert "tts_model: beta" in caplog.text
-            for r in (health_resp, text_resp, digest_resp):
-                assert secret_env_model not in r.text
-                assert secret_env_model not in str(r.headers)
+        # Raw model value must NEVER appear in logs or any HTTP response
+        assert secret_env_model not in caplog.text
+        assert "tts_model: beta" in caplog.text
+        for r in (health_resp, text_resp, digest_resp):
+            assert secret_env_model not in r.text
+            assert secret_env_model not in str(r.headers)
 
 
 def test_oversized_and_non_audio_uploads_rejected(tmp_path: Path) -> None:

@@ -829,30 +829,34 @@ def test_tts_timeouts_beta_90s_vs_flash_30s_and_warnings_logged_without_text(
 
     # Flash -> 30s timeout
     fake_flash = FakeSarvamClient(tts_warnings=["flash_test_warning"])
-    with caplog.at_level(logging.INFO):
-        with _build_client(
+    with (
+        caplog.at_level(logging.INFO),
+        _build_client(
             tmp_path / "f", fake_flash, _mock_fetcher(empty_hn), tts_model_raw=None
-        ) as client:
-            resp = client.post("/api/briefing", json={"profile_id": "student"})
-            assert resp.status_code == 200
-            assert fake_flash.tts_calls[0]["request_options"]["timeout_in_seconds"] == (
-                TTS_TIMEOUT_FLASH_SECONDS
-            )
-            assert "req-tts-p2" in caplog.text
-            assert "flash_test_warning" in caplog.text
+        ) as client,
+    ):
+        resp = client.post("/api/briefing", json={"profile_id": "student"})
+        assert resp.status_code == 200
+        assert fake_flash.tts_calls[0]["request_options"]["timeout_in_seconds"] == (
+            TTS_TIMEOUT_FLASH_SECONDS
+        )
+        assert "req-tts-p2" in caplog.text
+        assert "flash_test_warning" in caplog.text
 
     # Beta env model -> 90s timeout, env value absent from logs
     caplog.clear()
     canary = "bulbul:env-private-timeout-check"
     fake_beta = FakeSarvamClient()
-    with caplog.at_level(logging.INFO):
-        with _build_client(
+    with (
+        caplog.at_level(logging.INFO),
+        _build_client(
             tmp_path / "b", fake_beta, _mock_fetcher(empty_hn), tts_model_raw=canary
-        ) as client:
-            resp = client.post("/api/briefing", json={"profile_id": "student"})
-            assert resp.status_code == 200
-            assert fake_beta.tts_calls[0]["request_options"]["timeout_in_seconds"] == (
-                TTS_TIMEOUT_BETA_SECONDS
-            )
-            assert canary not in caplog.text
-            assert "tts_model: beta" in caplog.text
+        ) as client,
+    ):
+        resp = client.post("/api/briefing", json={"profile_id": "student"})
+        assert resp.status_code == 200
+        assert fake_beta.tts_calls[0]["request_options"]["timeout_in_seconds"] == (
+            TTS_TIMEOUT_BETA_SECONDS
+        )
+        assert canary not in caplog.text
+        assert "tts_model: beta" in caplog.text

@@ -346,7 +346,7 @@ export async function claimUnassignedTask(
   return parseResponse<Task>(response)
 }
 
-export async function patchTask(
+async function patchTask(
   taskId: number,
   updates: {
     done?: boolean

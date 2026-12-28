@@ -1272,22 +1272,6 @@ def update_task(
     )
 
 
-def update_task_done(
-    db_path: Path,
-    task_id: int,
-    done: bool,
-    reference_now: datetime | None = None,
-) -> TaskOut | None:
-    """Backwards-compatible helper to toggle a task's completion status."""
-    return update_task(
-        db_path,
-        task_id,
-        update_done=True,
-        done=done,
-        reference_now=reference_now,
-    )
-
-
 def delete_task(db_path: Path, task_id: int) -> bool:
     """Delete a task by ID. Returns True if a row was deleted."""
     with _connect(db_path) as conn:

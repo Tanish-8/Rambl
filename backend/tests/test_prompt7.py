@@ -641,101 +641,100 @@ def test_family_invite_hashed_expiry_revoke_max_uses_and_zero_leak(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     fake = FamilyTestSarvamClient()
-    with caplog.at_level(logging.DEBUG):
-        with _build_client(tmp_path, fake) as client:
-            _create_family_space(client)
-            dad = client.post(
-                "/api/family/members",
-                json={"profile_id": "our-home", "name": "Dad", "role": "parent"},
-            ).json()
+    with caplog.at_level(logging.DEBUG), _build_client(tmp_path, fake) as client:
+        _create_family_space(client)
+        dad = client.post(
+            "/api/family/members",
+            json={"profile_id": "our-home", "name": "Dad", "role": "parent"},
+        ).json()
 
-            inv_resp = client.post("/api/family/invites", json={"profile_id": "our-home"})
-            assert inv_resp.status_code == 201
-            inv = inv_resp.json()
-            raw_token = inv["token"]
-            assert len(raw_token) >= 32
-            assert inv["join_path"] == f"/join/{raw_token}"
+        inv_resp = client.post("/api/family/invites", json={"profile_id": "our-home"})
+        assert inv_resp.status_code == 201
+        inv = inv_resp.json()
+        raw_token = inv["token"]
+        assert len(raw_token) >= 32
+        assert inv["join_path"] == f"/join/{raw_token}"
 
-            # Raw token NEVER stored in SQLite and NEVER appears in logs
-            db_file = tmp_path / "rambl_p7.db"
-            conn = sqlite3.connect(str(db_file))
-            try:
-                stored_hash = conn.execute(
-                    "SELECT token_hash FROM family_invites WHERE profile_id = 'our-home'"
-                ).fetchone()[0]
-            finally:
-                conn.close()
-            assert stored_hash == db.hash_invite_token(raw_token)
-            assert stored_hash != raw_token
-            assert raw_token not in caplog.text
+        # Raw token NEVER stored in SQLite and NEVER appears in logs
+        db_file = tmp_path / "rambl_p7.db"
+        conn = sqlite3.connect(str(db_file))
+        try:
+            stored_hash = conn.execute(
+                "SELECT token_hash FROM family_invites WHERE profile_id = 'our-home'"
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        assert stored_hash == db.hash_invite_token(raw_token)
+        assert stored_hash != raw_token
+        assert raw_token not in caplog.text
 
-            # Invalid token leaks ZERO family info
-            bad_lookup = client.get("/api/family/invites/invalid-token-000000000000000000")
-            assert bad_lookup.status_code == 404
-            assert "Our Home" not in bad_lookup.text
-            assert "Dad" not in bad_lookup.text
+        # Invalid token leaks ZERO family info
+        bad_lookup = client.get("/api/family/invites/invalid-token-000000000000000000")
+        assert bad_lookup.status_code == 404
+        assert "Our Home" not in bad_lookup.text
+        assert "Dad" not in bad_lookup.text
 
-            # Valid lookup shows family name + members
-            ok_lookup = client.get(f"/api/family/invites/{raw_token}")
-            assert ok_lookup.status_code == 200
-            assert ok_lookup.json()["family_name"] == "Our Home"
-            assert ok_lookup.json()["members"][0]["name"] == "Dad"
+        # Valid lookup shows family name + members
+        ok_lookup = client.get(f"/api/family/invites/{raw_token}")
+        assert ok_lookup.status_code == 200
+        assert ok_lookup.json()["family_name"] == "Our Home"
+        assert ok_lookup.json()["members"][0]["name"] == "Dad"
 
-            # Join as existing member (Dad) and as new member (Tanish)
-            join_dad = client.post(
-                f"/api/family/invites/{raw_token}/join",
-                json={"member_id": dad["id"]},
+        # Join as existing member (Dad) and as new member (Tanish)
+        join_dad = client.post(
+            f"/api/family/invites/{raw_token}/join",
+            json={"member_id": dad["id"]},
+        )
+        assert join_dad.status_code == 200
+        assert join_dad.json()["member"]["name"] == "Dad"
+
+        join_son = client.post(
+            f"/api/family/invites/{raw_token}/join",
+            json={"name": "Tanish", "role": "child"},
+        )
+        assert join_son.status_code == 200
+        assert join_son.json()["member"]["name"] == "Tanish"
+
+        # Revoke invalidates token cleanly with zero leak
+        rev = client.post("/api/family/invites/revoke", json={"profile_id": "our-home"})
+        assert rev.status_code == 200
+        assert rev.json()["revoked_count"] == 1
+        after_rev = client.get(f"/api/family/invites/{raw_token}")
+        assert after_rev.status_code == 404
+        assert "Our Home" not in after_rev.text
+
+        # Expiry & max_uses enforcement
+        inv2 = client.post("/api/family/invites", json={"profile_id": "our-home"}).json()
+        tok2 = inv2["token"]
+        conn = sqlite3.connect(str(db_file))
+        try:
+            past = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+            conn.execute(
+                "UPDATE family_invites SET expires_at = ? WHERE token_hash = ?",
+                (past, db.hash_invite_token(tok2)),
             )
-            assert join_dad.status_code == 200
-            assert join_dad.json()["member"]["name"] == "Dad"
+            conn.commit()
+        finally:
+            conn.close()
+        assert client.get(f"/api/family/invites/{tok2}").status_code == 404
 
-            join_son = client.post(
-                f"/api/family/invites/{raw_token}/join",
-                json={"name": "Tanish", "role": "child"},
+        inv3 = client.post("/api/family/invites", json={"profile_id": "our-home"}).json()
+        tok3 = inv3["token"]
+        conn = sqlite3.connect(str(db_file))
+        try:
+            conn.execute(
+                "UPDATE family_invites SET uses_count = max_uses WHERE token_hash = ?",
+                (db.hash_invite_token(tok3),),
             )
-            assert join_son.status_code == 200
-            assert join_son.json()["member"]["name"] == "Tanish"
-
-            # Revoke invalidates token cleanly with zero leak
-            rev = client.post("/api/family/invites/revoke", json={"profile_id": "our-home"})
-            assert rev.status_code == 200
-            assert rev.json()["revoked_count"] == 1
-            after_rev = client.get(f"/api/family/invites/{raw_token}")
-            assert after_rev.status_code == 404
-            assert "Our Home" not in after_rev.text
-
-            # Expiry & max_uses enforcement
-            inv2 = client.post("/api/family/invites", json={"profile_id": "our-home"}).json()
-            tok2 = inv2["token"]
-            conn = sqlite3.connect(str(db_file))
-            try:
-                past = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
-                conn.execute(
-                    "UPDATE family_invites SET expires_at = ? WHERE token_hash = ?",
-                    (past, db.hash_invite_token(tok2)),
-                )
-                conn.commit()
-            finally:
-                conn.close()
-            assert client.get(f"/api/family/invites/{tok2}").status_code == 404
-
-            inv3 = client.post("/api/family/invites", json={"profile_id": "our-home"}).json()
-            tok3 = inv3["token"]
-            conn = sqlite3.connect(str(db_file))
-            try:
-                conn.execute(
-                    "UPDATE family_invites SET uses_count = max_uses WHERE token_hash = ?",
-                    (db.hash_invite_token(tok3),),
-                )
-                conn.commit()
-            finally:
-                conn.close()
-            assert (
-                client.post(
-                    f"/api/family/invites/{tok3}/join", json={"member_id": dad["id"]}
-                ).status_code
-                == 404
-            )
+            conn.commit()
+        finally:
+            conn.close()
+        assert (
+            client.post(
+                f"/api/family/invites/{tok3}/join", json={"member_id": dad["id"]}
+            ).status_code
+            == 404
+        )
 
 
 # ---- 7. Targeted Member Notifications (Assigned, Reminder Due, Completed) ----

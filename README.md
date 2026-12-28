@@ -6,11 +6,12 @@ Rambl is a single-page, voice-first task capture, khata ledger, and morning brie
 
 ## Live Demo
 
-- **Live URL:** `https://<your-render-service>.onrender.com` *(placeholder — replace after deploying via `render.yaml`)*
-- **Honest free-tier limits:**
+- **Live URL:** https://rambl.onrender.com
+- **Honest scope & free-tier limits:**
   - **Cold start:** Render free web services spin down after inactivity; the first load after sleep takes ~30 seconds.
-  - **Ephemeral SQLite disk:** The free tier does not persist local disk across restarts or redeploys, so demo tasks, khata, goals, and family spaces reset on service restart (configure `RAMBL_DB_PATH` if you attach a persistent disk later).
-  - **Family notifications:** In-app toasts and board sync arrive via 20-second polling while the browser tab is open; background web push is out of hackathon scope.
+  - **Ephemeral live DB:** Render's free tier does not persist local SQLite disk across restarts or redeploys, so spaces, tasks, khata, goals, and family data reset on restart (configure `RAMBL_DB_PATH` if you attach a persistent disk later).
+  - **Polling notifications:** Family assignment/reminder/completion toasts and board sync arrive via 20-second polling while the browser tab is open; background web push is out of hackathon scope.
+  - **Client-asserted identity (localhost/hackathon model):** There is no user login; family member identity (`rambl.familyMemberId`) and Admin controls are client-asserted via browser storage. Proper device-token auth and an owner PIN are required before untrusted multi-user hosting.
 
 ## Stack
 
@@ -19,11 +20,11 @@ Rambl is a single-page, voice-first task capture, khata ledger, and morning brie
 
 ## Setup
 
-### 1. Backend environment variables
-
-Copy `backend/.env.example` to `backend/.env` and set your backend-only keys:
+### 1. Clone and configure backend environment variables
 
 ```bash
+git clone https://github.com/Tanish-8/Rambl.git
+cd Rambl
 cp backend/.env.example backend/.env
 ```
 
@@ -94,8 +95,7 @@ Rambl ships with a [`render.yaml`](render.yaml) Blueprint so one Render free web
    - `SARVAM_TTS_MODEL` (optional; leave blank for `bulbul:v4-flash`)
    - `SARVAM_TTS_SPEAKER` (optional)
 4. Keep `RAMBL_DEMO_MODE=false` in production (so `/api/admin/demo-reset` returns HTTP 404).
-5. Click **Apply / Deploy**. Render runs `GET /api/health` unauthenticated to verify readiness.
-6. Update the **Live Demo** URL at the top of this README once deployed.
+5. Click **Apply / Deploy**. Render runs `GET /api/health` unauthenticated to verify readiness (live at https://rambl.onrender.com).
 
 ## Spaces, Admin Voice Setup & Khata
 

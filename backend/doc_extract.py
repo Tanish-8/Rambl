@@ -111,7 +111,6 @@ class StoredDocumentProposal:
 
     proposal_id: str
     profile_id: str
-    profile_kind: str
     filename: str
     extracted: DocumentExtractedFields
     proposed_ledger: ExtractedLedgerEntry | None
@@ -454,7 +453,6 @@ async def extract_document_proposal(
     stored = StoredDocumentProposal(
         proposal_id=proposal_id,
         profile_id=profile.id,
-        profile_kind=profile.kind,
         filename=safe_filename,
         extracted=extracted,
         proposed_ledger=proposed_ledger,

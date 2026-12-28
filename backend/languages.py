@@ -366,11 +366,6 @@ def contains_devanagari(text: str) -> bool:
     return bool(_DEVANAGARI_RE.search(text))
 
 
-def contains_telugu(text: str) -> bool:
-    """Return True if text contains Telugu characters (U+0C00..U+0C7F)."""
-    return bool(_TELUGU_RE.search(text))
-
-
 def user_input_has_hindi(texts: Sequence[str]) -> bool:
     """Return True if any user-provided text contains Devanagari script."""
     return any(_DEVANAGARI_RE.search(t) for t in texts)

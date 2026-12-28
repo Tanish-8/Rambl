@@ -139,12 +139,3 @@ class Settings:
     def tts_model_kind(self) -> TtsModelKind:
         """Safe label for logs and cache keys: 'beta' when env model is set, else 'flash'."""
         return "beta" if self.sarvam_tts_model_raw else "flash"
-
-    @property
-    def resolved_tts_speaker(self) -> str | None:
-        """Speaker from env if set; Telugu flash persona for flash fallback; omitted otherwise."""
-        if self.sarvam_tts_speaker:
-            return self.sarvam_tts_speaker
-        if self.tts_model_kind == "flash":
-            return DEFAULT_FLASH_TELUGU_SPEAKER
-        return None

@@ -343,57 +343,59 @@ def test_tts_speaker_omitted_for_new_languages_and_400_falls_back_to_flash(
         return SimpleNamespace(request_id="req-flash-ok", audios=[FAKE_WAV_B64], warnings=None)
 
     fake = LanguageTestSarvamClient(tts_handler=_tts_handler)
-    with caplog.at_level(logging.WARNING):
-        with _build_client(
+    with (
+        caplog.at_level(logging.WARNING),
+        _build_client(
             tmp_path,
             fake,
             tts_model_raw=secret_env_model,
             tts_speaker="te_env_only_speaker",
-        ) as client:
-            # Create gu-en and od-en family spaces (no profile speaker set)
-            assert (
-                client.post(
-                    "/api/profiles",
-                    json={
-                        "id": "gu-home",
-                        "name": "Gujarati Home",
-                        "kind": "family",
-                        "language_mix": "gu-en",
-                    },
-                ).status_code
-                == 201
-            )
-            assert (
-                client.post(
-                    "/api/profiles",
-                    json={
-                        "id": "od-home",
-                        "name": "Odia Home",
-                        "kind": "family",
-                        "language_mix": "od-en",
-                    },
-                ).status_code
-                == 201
-            )
+        ) as client,
+    ):
+        # Create gu-en and od-en family spaces (no profile speaker set)
+        assert (
+            client.post(
+                "/api/profiles",
+                json={
+                    "id": "gu-home",
+                    "name": "Gujarati Home",
+                    "kind": "family",
+                    "language_mix": "gu-en",
+                },
+            ).status_code
+            == 201
+        )
+        assert (
+            client.post(
+                "/api/profiles",
+                json={
+                    "id": "od-home",
+                    "name": "Odia Home",
+                    "kind": "family",
+                    "language_mix": "od-en",
+                },
+            ).status_code
+            == 201
+        )
 
-            # gu-IN digest: env Telugu speaker is omitted, beta 400 falls back to flash and succeeds
-            gu_digest = client.post("/api/digest", json={"profile_id": "gu-home"})
-            assert gu_digest.status_code == 200
-            assert gu_digest.json()["audio_base64"] == FAKE_WAV_B64
+        # gu-IN digest: env Telugu speaker is omitted, beta 400 falls back to flash and succeeds
+        gu_digest = client.post("/api/digest", json={"profile_id": "gu-home"})
+        assert gu_digest.status_code == 200
+        assert gu_digest.json()["audio_base64"] == FAKE_WAV_B64
 
-            # Verify no Telugu env speaker leaked into gu-IN TTS calls
-            gu_calls = [c for c in fake.tts_calls if c["language_code"] == "gu-IN"]
-            assert len(gu_calls) == 2
-            assert gu_calls[0]["model"] == secret_env_model
-            assert "speaker" not in gu_calls[0]
-            assert gu_calls[1]["model"] == DEFAULT_TTS_MODEL
-            assert "speaker" not in gu_calls[1]
+        # Verify no Telugu env speaker leaked into gu-IN TTS calls
+        gu_calls = [c for c in fake.tts_calls if c["language_code"] == "gu-IN"]
+        assert len(gu_calls) == 2
+        assert gu_calls[0]["model"] == secret_env_model
+        assert "speaker" not in gu_calls[0]
+        assert gu_calls[1]["model"] == DEFAULT_TTS_MODEL
+        assert "speaker" not in gu_calls[1]
 
-            # od-IN digest: both reject -> returns 200 gracefully with text & audio=None
-            od_digest = client.post("/api/digest", json={"profile_id": "od-home"})
-            assert od_digest.status_code == 200
-            assert od_digest.json()["digest_text"]
-            assert od_digest.json()["audio_base64"] is None
+        # od-IN digest: both reject -> returns 200 gracefully with text & audio=None
+        od_digest = client.post("/api/digest", json={"profile_id": "od-home"})
+        assert od_digest.status_code == 200
+        assert od_digest.json()["digest_text"]
+        assert od_digest.json()["audio_base64"] is None
 
     # Sanitized logs record fallback + language_code, NEVER raw env model value
     assert secret_env_model not in caplog.text

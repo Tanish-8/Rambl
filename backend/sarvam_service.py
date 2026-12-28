@@ -223,8 +223,7 @@ def split_tts_chunks(text: str, max_chars: int = MAX_TTS_CHUNK_CHARS) -> list[st
                     if current:
                         chunks.append(current)
                         current = ""
-                    for i in range(0, len(word), max_chars):
-                        chunks.append(word[i : i + max_chars])
+                    chunks.extend(word[i : i + max_chars] for i in range(0, len(word), max_chars))
                 elif not current:
                     current = word
                 elif len(current) + 1 + len(word) <= max_chars:

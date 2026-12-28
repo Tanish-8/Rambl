@@ -957,7 +957,6 @@ def create_app(
                     transcript=transcript,
                     language_code=language_code,
                     entries=valid_proposed_ledger,
-                    saved_tasks_count=len(saved_tasks),
                     detected_intent=decision.intent if decision else None,
                     intent_label=decision.label if decision else None,
                     intent_probability=decision.probability if decision else None,
@@ -1138,7 +1137,7 @@ def create_app(
         override_map = {ov.index: ov.assignee_member_id for ov in payload.overrides}
         final_tasks = []
         for idx, task in enumerate(stored.tasks):
-            chosen_id = override_map[idx] if idx in override_map else task.assignee_member_id
+            chosen_id = override_map.get(idx, task.assignee_member_id)
             if chosen_id is not None and chosen_id not in valid_member_ids:
                 raise HTTPException(
                     status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -1266,11 +1265,7 @@ def create_app(
             override_map[ov.index] = ov.amount_inr
 
         final_entries = [
-            entry.model_copy(
-                update={
-                    "amount_inr": override_map[idx] if idx in override_map else entry.amount_inr
-                }
-            )
+            entry.model_copy(update={"amount_inr": override_map.get(idx, entry.amount_inr)})
             for idx, entry in enumerate(stored.entries)
         ]
 

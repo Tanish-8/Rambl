@@ -21,7 +21,6 @@ class StoredKhataCaptureProposal:
     transcript: str
     language_code: str | None
     entries: list[ExtractedLedgerEntry]
-    saved_tasks_count: int
     detected_intent: str | None
     intent_label: str | None
     intent_probability: float | None

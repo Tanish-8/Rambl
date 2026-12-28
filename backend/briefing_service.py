@@ -422,8 +422,7 @@ def _build_khata_section(
         card_parts.append(f"Udhaar outstanding: Rs {total_u} ({party_str})")
         fact_lines.append(f"Total udhaar outstanding: Rs {total_u}; top parties: {party_str}.")
         required.append(total_u)
-        for p in top_parties:
-            required.append(str(p.outstanding_inr))
+        required.extend(str(p.outstanding_inr) for p in top_parties)
         spoken_bits.append(f"udhaar total Rs {total_u} ({party_str})")
 
     card = BriefingCard(

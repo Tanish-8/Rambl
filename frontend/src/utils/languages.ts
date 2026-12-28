@@ -82,7 +82,7 @@ export const LANGUAGE_OPTIONS: ReadonlyArray<LanguageOption> = [
   },
 ]
 
-export const LANGUAGE_LABELS: Record<LanguageMix, string> = Object.fromEntries(
+const LANGUAGE_LABELS: Record<LanguageMix, string> = Object.fromEntries(
   LANGUAGE_OPTIONS.map((opt) => [opt.value, opt.label]),
 ) as Record<LanguageMix, string>
 

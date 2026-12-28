@@ -506,13 +506,6 @@ a:focus-visible {
   gap: 10px;
 }
 
-.open-summary {
-  font-size: 0.84rem;
-  color: var(--ink-muted);
-  font-variant-numeric: tabular-nums;
-  margin-right: 4px;
-}
-
 .reminders-on-label {
   display: inline-flex;
   align-items: center;
@@ -2739,13 +2732,6 @@ a:focus-visible {
   border: 1px solid var(--accent-border);
 }
 
-.invite-url-code {
-  font-family: var(--font-mono);
-  font-size: 0.78rem;
-  color: var(--ink);
-  word-break: break-all;
-}
-
 .invite-url-input {
   flex: 1;
   min-width: 200px;
@@ -3322,18 +3308,6 @@ a:focus-visible {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-}
-
-.join-member-name {
-  font-size: 0.96rem;
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.join-member-role {
-  font-family: var(--font-mono);
-  font-size: 0.74rem;
-  color: var(--ink-muted);
 }
 
 .join-member-arrow {
