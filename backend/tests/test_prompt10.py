@@ -18,6 +18,7 @@ from backend.config import Settings
 from backend.data_fetchers import BriefingDataFetcher
 from backend.main import create_app
 from backend.sarvam_service import PRISM_MODEL, SarvamPipeline
+from backend.tests.fixtures import seed_sample_profiles
 from backend.time_utils import IST, compute_goal_days_left, resolve_goal_target_date
 
 FAKE_WAV_B64 = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt ").decode("ascii")
@@ -113,6 +114,7 @@ def _build_client(tmp_path: Path, fake: ScriptedSarvamClient) -> TestClient:
         rate_limit="200/minute",
     )
     pipeline = SarvamPipeline(settings, client=fake)
+    seed_sample_profiles(settings.db_path)
     app = create_app(settings=settings, pipeline=pipeline, fetcher=_mock_fetcher())
     return TestClient(app)
 
@@ -352,7 +354,7 @@ def test_goals_crud_migration_and_cross_space_isolation(tmp_path: Path) -> None:
     """Goals CRUD (create/list/patch/delete), migration safety, and strict space isolation."""
     # Verify migration on a DB created without a goals table preserves existing tasks
     legacy_db = tmp_path / "legacy.db"
-    db.init_db(legacy_db)
+    seed_sample_profiles(legacy_db)
     with sqlite3.connect(str(legacy_db)) as conn:
         conn.execute(
             """

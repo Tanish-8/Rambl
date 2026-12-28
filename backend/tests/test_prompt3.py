@@ -33,6 +33,7 @@ from backend.sarvam_service import (
     split_tts_chunks,
 )
 from backend.schemas import ExtractedLedgerEntry, ExtractedTask
+from backend.tests.fixtures import seed_sample_profiles
 from backend.time_utils import IST
 
 SEG_A = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt A").decode("ascii")
@@ -108,6 +109,7 @@ def _build_client(
         db_path=tmp_path / "rambl_p3.db",
     )
     pipeline = SarvamPipeline(settings=settings, client=fake_sarvam)
+    seed_sample_profiles(settings.db_path)
     app = create_app(settings=settings, pipeline=pipeline, fetcher=fetcher)
     return TestClient(app)
 
@@ -743,7 +745,7 @@ def test_khata_extraction_unclear_amount_summary_briefing_guard_and_isolation(
 
 def test_ledger_yesterday_sales_summary_math(tmp_path: Path) -> None:
     db_path = tmp_path / "summary.db"
-    db.init_db(db_path)
+    seed_sample_profiles(db_path)
     today_ist = datetime(2026, 12, 25, 11, 0, 0, tzinfo=IST)
     yesterday_ist = today_ist - timedelta(days=1)
 

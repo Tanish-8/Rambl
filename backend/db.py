@@ -369,65 +369,6 @@ def _migrate_profiles_table(conn: sqlite3.Connection) -> None:
         conn.execute("PRAGMA foreign_keys=ON;")
 
 
-def _seed_default_profiles(conn: sqlite3.Connection) -> None:
-    profile_count = int(conn.execute("SELECT COUNT(*) FROM profiles").fetchone()[0])
-    if profile_count > 0:
-        return
-
-    jewellery_pack = get_template_pack("business", "jewellery")
-    student_pack = get_template_pack("student", "")
-    rows = [
-        (
-            "jewellery",
-            "Jewellery Business",
-            "te-IN",
-            "bullion",
-            "business",
-            "",
-            "Jewellery Business",
-            "jewellery",
-            "te-en",
-            "native",
-            "te-IN",
-            None,
-            json.dumps(list(jewellery_pack.briefing_topics) if jewellery_pack else []),
-            json.dumps(list(jewellery_pack.vocabulary) if jewellery_pack else []),
-            json.dumps(list(jewellery_pack.watch_items) if jewellery_pack else []),
-            None,
-        ),
-        (
-            "student",
-            "B.Tech Student",
-            "te-IN",
-            "ai-news",
-            "student",
-            "",
-            "",
-            "",
-            "te-en",
-            "native",
-            "te-IN",
-            None,
-            json.dumps(list(student_pack.briefing_topics) if student_pack else []),
-            json.dumps(list(student_pack.vocabulary) if student_pack else []),
-            json.dumps(list(student_pack.watch_items) if student_pack else []),
-            None,
-        ),
-    ]
-    conn.executemany(
-        """
-        INSERT INTO profiles (
-            id, name, language_code, briefing_kind, kind, owner_name,
-            business_name, business_type, language_mix, script,
-            tts_language_code, tts_speaker, briefing_topics, vocabulary,
-            watch_items, briefing_time
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        rows,
-    )
-
-
 def _create_family_members_table_sql(table_name: str = "family_members") -> str:
     return f"""
         CREATE TABLE IF NOT EXISTS {table_name} (
@@ -564,10 +505,12 @@ def _migrate_member_notifications_table(conn: sqlite3.Connection) -> None:
 
 
 def init_db(db_path: Path) -> None:
-    """Create tables and run idempotent migrations preserving existing tasks, profiles, & ledger."""
+    """Create tables and run idempotent migrations preserving existing tasks, profiles, & ledger.
+
+    Fresh databases start with zero profiles so new users enter onboarding cleanly.
+    """
     with _connect(db_path) as conn:
         _migrate_profiles_table(conn)
-        _seed_default_profiles(conn)
         _migrate_family_members_table(conn)
 
         conn.execute(
@@ -615,10 +558,57 @@ def init_db(db_path: Path) -> None:
         if "recurrence" not in existing_cols:
             conn.execute("ALTER TABLE tasks ADD COLUMN recurrence TEXT NOT NULL DEFAULT 'none'")
 
-        conn.execute(
-            "UPDATE tasks SET profile_id = ? WHERE profile_id IS NULL",
-            (DEFAULT_PROFILE_ID,),
+        orphan_tasks = int(
+            conn.execute("SELECT COUNT(*) FROM tasks WHERE profile_id IS NULL").fetchone()[0]
         )
+        if orphan_tasks > 0:
+            # Legacy Prompt 1 DB upgrade: attach pre-profile tasks to a valid profile row
+            target_row = conn.execute(
+                "SELECT id FROM profiles WHERE id = ? LIMIT 1",
+                (DEFAULT_PROFILE_ID,),
+            ).fetchone()
+            if target_row is not None:
+                backfill_id = str(target_row["id"])
+            else:
+                any_row = conn.execute("SELECT id FROM profiles ORDER BY id ASC LIMIT 1").fetchone()
+                if any_row is not None:
+                    backfill_id = str(any_row["id"])
+                else:
+                    student_pack = get_template_pack("student", "")
+                    conn.execute(
+                        """
+                        INSERT INTO profiles (
+                            id, name, language_code, briefing_kind, kind, owner_name,
+                            business_name, business_type, language_mix, script,
+                            tts_language_code, tts_speaker, briefing_topics, vocabulary,
+                            watch_items, briefing_time
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            DEFAULT_PROFILE_ID,
+                            "B.Tech Student",
+                            "te-IN",
+                            "ai-news",
+                            "student",
+                            "",
+                            "",
+                            "",
+                            "te-en",
+                            "native",
+                            "te-IN",
+                            None,
+                            json.dumps(list(student_pack.briefing_topics) if student_pack else []),
+                            json.dumps(list(student_pack.vocabulary) if student_pack else []),
+                            json.dumps(list(student_pack.watch_items) if student_pack else []),
+                            None,
+                        ),
+                    )
+                    backfill_id = DEFAULT_PROFILE_ID
+            conn.execute(
+                "UPDATE tasks SET profile_id = ? WHERE profile_id IS NULL",
+                (backfill_id,),
+            )
 
         conn.execute(
             """
@@ -717,8 +707,7 @@ def list_profiles(db_path: Path) -> list[ProfileOut]:
             """
             SELECT *
             FROM profiles
-            ORDER BY CASE id WHEN 'student' THEN 0 WHEN 'jewellery' THEN 1 ELSE 2 END ASC,
-                     name ASC
+            ORDER BY name ASC, id ASC
             """
         ).fetchall()
     return [_row_to_profile(row) for row in rows]

@@ -99,7 +99,7 @@ Rambl ships with a [`render.yaml`](render.yaml) Blueprint so one Render free web
 
 ## Spaces, Admin Voice Setup & Khata
 
-- **Seeded spaces:** **B.Tech Student** (`student`, AI news briefing) and **Jewellery Business** (`jewellery`, IBJA bullion briefing + Khata).
+- **First-run onboarding (zero pre-seeded spaces):** Fresh databases start empty so new users create only the space(s) they want via voice or form onboarding (dev-only `RAMBL_DEMO_MODE=true` demo reset remains available to seed 4 sample spaces locally).
 - **Admin view (header link):** Create or customize any space (business, student, or family) by **speaking** (with reviewable proposal & diff before saving) or using the manual form fallback.
 - **Language customization per space (all 11 Sarvam codes):** Choose `te-en` (`te-IN`), `hi-en` / `hi` (`hi-IN`), `en` (`en-IN`), `ta-en` (`ta-IN`), `kn-en` (`kn-IN`), `mr-en` (`mr-IN`), `bn-en` (`bn-IN`), `gu-en` (`gu-IN`), `pa-en` (`pa-IN`), `ml-en` (`ml-IN`), or `od-en` (`od-IN`) with `native` or `roman` script, or switch by voice (e.g. *"naaku Hinglish lo cheppu"*, *"Gujarati ma bol"*, *"Malayalam lo"*, *"Punjabi vich"*, *"Odia re"*).
 - **Voice Khata (business spaces):** Dictate sales, expenses, and udhaar (including repayments) alongside tasks in one rambl. Tasks save immediately while khata entries wait on a plain review card (`Confirm & save`, `Edit amount`, `Cancel`), followed by a 10-second **Undo** toast after saving; view today's totals and per-party balances, copy polite dues reminder drafts in the space language, and hear khata totals inside your Morning Briefing.

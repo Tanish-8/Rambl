@@ -42,6 +42,7 @@ from backend.sarvam_service import (
     contains_devanagari,
 )
 from backend.schemas import ExtractedTask, ProfileOut, TaskOut
+from backend.tests.fixtures import seed_sample_profiles
 from backend.time_utils import IST, is_task_overdue, resolve_spoken_reminder_at
 
 FAKE_WAV_B64 = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt ").decode("ascii")
@@ -215,6 +216,7 @@ def _build_client(
         rate_limit=rate_limit,
     )
     pipeline = SarvamPipeline(settings=settings, client=fake_sarvam)
+    seed_sample_profiles(settings.db_path)
     app = create_app(settings=settings, pipeline=pipeline, fetcher=fetcher)
     return TestClient(app)
 
@@ -252,13 +254,13 @@ def test_migration_preserves_existing_tasks_and_defaults_profile(tmp_path: Path)
     conn.commit()
     conn.close()
 
-    # Run migration twice to confirm idempotency
+    # Run migration twice to confirm idempotency (creates only fallback profile for orphan tasks)
     db.init_db(db_path)
     db.init_db(db_path)
 
     profiles = db.list_profiles(db_path)
-    assert {p.id for p in profiles} == {"student", "jewellery"}
-    assert len(profiles) == 2
+    assert {p.id for p in profiles} == {"student"}
+    assert len(profiles) == 1
 
     tasks = db.list_tasks(db_path, profile_id="student")
     assert len(tasks) == 2
@@ -593,7 +595,7 @@ def test_stale_cache_served_on_failure_and_unavailable_card_when_no_cache(tmp_pa
 
     # Case 1: Stale cache exists (>30 min old) -> served with stale=True and original fetched_at
     db_path_stale = tmp_path / "stale" / "rambl.db"
-    db.init_db(db_path_stale)
+    seed_sample_profiles(db_path_stale)
     old_fetched = (datetime.now(UTC) - timedelta(hours=2)).isoformat(timespec="seconds")
     cached_bullion = parse_dharun_bullion(
         DHARUN_SPOT_FIXTURE,
@@ -621,7 +623,7 @@ def test_stale_cache_served_on_failure_and_unavailable_card_when_no_cache(tmp_pa
 
     # Case 2: No cache and primary+fallback fail -> unavailable card, tasks still spoken
     db_path_empty = tmp_path / "empty" / "rambl.db"
-    db.init_db(db_path_empty)
+    seed_sample_profiles(db_path_empty)
     db.insert_tasks(
         db_path_empty,
         [ExtractedTask(title="Check hallmark invoices", when="today", priority="high")],

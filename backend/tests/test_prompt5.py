@@ -16,6 +16,7 @@ from sarvamai.core.api_error import ApiError
 from backend.config import Settings
 from backend.main import create_app
 from backend.sarvam_service import PRISM_MODEL, TRANSLATE_MODEL, SarvamPipeline
+from backend.tests.fixtures import seed_sample_profiles
 
 FAKE_WAV_B64 = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt ").decode("ascii")
 FAKE_PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
@@ -187,6 +188,7 @@ def _build_client(
         enable_prism=enable_prism,
     )
     pipeline = SarvamPipeline(settings=settings, client=fake)
+    seed_sample_profiles(settings.db_path)
     app = create_app(
         settings=settings,
         pipeline=pipeline,

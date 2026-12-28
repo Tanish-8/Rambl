@@ -16,6 +16,7 @@ from backend.config import Settings
 from backend.data_fetchers import BriefingDataFetcher
 from backend.main import create_app
 from backend.sarvam_service import PRISM_MODEL, SarvamPipeline
+from backend.tests.fixtures import seed_sample_profiles
 
 FAKE_WAV_B64 = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt ").decode("ascii")
 
@@ -117,6 +118,7 @@ def _build_client(
         enable_family=enable_family,
     )
     pipeline = SarvamPipeline(settings=settings, client=fake)
+    seed_sample_profiles(settings.db_path)
     app = create_app(settings=settings, pipeline=pipeline, fetcher=_no_network_fetcher())
     return TestClient(app)
 
