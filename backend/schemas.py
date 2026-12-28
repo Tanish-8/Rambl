@@ -8,12 +8,17 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.languages import LanguageMix, ProfileKind, ScriptMode, get_language_spec
-from backend.time_utils import RecurrenceType, normalize_reminder_at
+from backend.time_utils import (
+    RecurrenceType,
+    normalize_goal_target_date,
+    normalize_reminder_at,
+)
 
 WhenBucket = Literal["today", "tomorrow", "later"]
 PriorityLevel = Literal["high", "normal"]
 BriefingKind = Literal["bullion", "ai-news", "topics", "tasks-only"]
 LedgerKind = Literal["sale", "expense", "udhaar_given", "udhaar_received"]
+GoalStatus = Literal["active", "achieved", "dropped"]
 DocumentKind = Literal["bill", "receipt", "invoice", "notice", "other"]
 FieldCertainty = Literal["clear", "unclear", "missing"]
 FamilyRole = Literal[
@@ -41,6 +46,9 @@ MAX_FAMILY_MEMBERS = 12
 MAX_MEMBER_NAME_LEN = 60
 MAX_GROCERY_NAME_LEN = 120
 MAX_GROCERY_QTY_LEN = 80
+MAX_GOAL_TITLE_LEN = 200
+MAX_GOAL_HINT_LEN = 120
+MAX_GOAL_NOTE_LEN = 300
 DEFAULT_PROFILE_ID = "student"
 
 ALLOWED_TRANSLATE_SOURCE_CODES: frozenset[str] = frozenset(
@@ -873,12 +881,185 @@ class TaskMemberActionRequest(BaseModel):
     actor_member_id: int
 
 
+class ExtractedGoal(BaseModel):
+    """Long-term goal extracted from a voice or text rambl."""
+
+    title: str = Field(..., min_length=1, max_length=MAX_GOAL_TITLE_LEN)
+    target_hint: str = Field(default="", max_length=MAX_GOAL_HINT_LEN)
+    target_date: str | None = None
+    note: str = Field(default="", max_length=MAX_GOAL_NOTE_LEN)
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def _clean_title(cls, value: object) -> str:
+        if not isinstance(value, str):
+            raise ValueError("title must be a string")
+        cleaned = " ".join(value.split()).strip()
+        if not cleaned:
+            raise ValueError("goal title must not be empty")
+        return cleaned[:MAX_GOAL_TITLE_LEN]
+
+    @field_validator("target_hint", mode="before")
+    @classmethod
+    def _clean_target_hint(cls, value: object) -> str:
+        if value is None or not isinstance(value, str):
+            return ""
+        return " ".join(value.split()).strip()[:MAX_GOAL_HINT_LEN]
+
+    @field_validator("target_date", mode="before")
+    @classmethod
+    def _clean_target_date(cls, value: object) -> str | None:
+        if value is None or not isinstance(value, str):
+            return None
+        return normalize_goal_target_date(value)
+
+    @field_validator("note", mode="before")
+    @classmethod
+    def _clean_note(cls, value: object) -> str:
+        if value is None or not isinstance(value, str):
+            return ""
+        return " ".join(value.split()).strip()[:MAX_GOAL_NOTE_LEN]
+
+
+class GoalCreateRequest(BaseModel):
+    """Request body for POST /api/goals."""
+
+    profile_id: str = Field(..., min_length=1, max_length=40)
+    title: str = Field(..., min_length=1, max_length=MAX_GOAL_TITLE_LEN)
+    target_hint: str = Field(default="", max_length=MAX_GOAL_HINT_LEN)
+    target_date: str | None = None
+    note: str = Field(default="", max_length=MAX_GOAL_NOTE_LEN)
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def _clean_title(cls, value: object) -> str:
+        if not isinstance(value, str):
+            raise ValueError("title must be a string")
+        cleaned = " ".join(value.split()).strip()[:MAX_GOAL_TITLE_LEN]
+        if not cleaned:
+            raise ValueError("Goal title must not be empty.")
+        return cleaned
+
+    @field_validator("target_hint", mode="before")
+    @classmethod
+    def _clean_hint(cls, value: object) -> str:
+        if value is None or not isinstance(value, str):
+            return ""
+        return " ".join(value.split()).strip()[:MAX_GOAL_HINT_LEN]
+
+    @field_validator("target_date", mode="before")
+    @classmethod
+    def _clean_date(cls, value: object) -> str | None:
+        if value is None or not isinstance(value, str):
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        normalized = normalize_goal_target_date(cleaned)
+        if normalized is None:
+            raise ValueError("target_date must be YYYY-MM-DD.")
+        return normalized
+
+    @field_validator("note", mode="before")
+    @classmethod
+    def _clean_note(cls, value: object) -> str:
+        if value is None or not isinstance(value, str):
+            return ""
+        return " ".join(value.split()).strip()[:MAX_GOAL_NOTE_LEN]
+
+
+class GoalPatchRequest(BaseModel):
+    """Request body for PATCH /api/goals/{id}."""
+
+    status: GoalStatus | None = None
+    title: str | None = Field(default=None, max_length=MAX_GOAL_TITLE_LEN)
+    target_hint: str | None = Field(default=None, max_length=MAX_GOAL_HINT_LEN)
+    target_date: str | None = None
+    note: str | None = Field(default=None, max_length=MAX_GOAL_NOTE_LEN)
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def _clean_title(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("title must be a string")
+        cleaned = " ".join(value.split()).strip()[:MAX_GOAL_TITLE_LEN]
+        if not cleaned:
+            raise ValueError("Goal title must not be empty.")
+        return cleaned
+
+    @field_validator("target_hint", mode="before")
+    @classmethod
+    def _clean_hint(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("target_hint must be a string")
+        return " ".join(value.split()).strip()[:MAX_GOAL_HINT_LEN]
+
+    @field_validator("target_date", mode="before")
+    @classmethod
+    def _clean_date(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("target_date must be YYYY-MM-DD or null")
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        normalized = normalize_goal_target_date(cleaned)
+        if normalized is None:
+            raise ValueError("target_date must be YYYY-MM-DD.")
+        return normalized
+
+    @field_validator("note", mode="before")
+    @classmethod
+    def _clean_note(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("note must be a string")
+        return " ".join(value.split()).strip()[:MAX_GOAL_NOTE_LEN]
+
+    @model_validator(mode="after")
+    def _require_any_field(self) -> GoalPatchRequest:
+        allowed = {"status", "title", "target_hint", "target_date", "note"}
+        if not (self.model_fields_set & allowed):
+            raise ValueError("Provide at least one goal field to update.")
+        if "status" in self.model_fields_set and self.status is None:
+            raise ValueError("status must be active, achieved, or dropped.")
+        return self
+
+
+class GoalOut(BaseModel):
+    """Persisted long-term goal."""
+
+    id: int
+    profile_id: str
+    title: str
+    target_hint: str = ""
+    target_date: str | None = None
+    days_left: int | None = None
+    status: GoalStatus = "active"
+    note: str = ""
+    created_at: str
+
+
+class GoalListResponse(BaseModel):
+    """Response for GET /api/goals?profile_id=..."""
+
+    profile_id: str
+    goals: list[GoalOut] = Field(default_factory=list)
+
+
 class VoiceTasksResponse(BaseModel):
     """Response for POST /api/voice-tasks and POST /api/text-tasks."""
 
     transcript: str
     language_code: str | None = None
     tasks: list[TaskOut]
+    goals: list[GoalOut] = Field(default_factory=list)
     ledger_entries: list[LedgerEntryOut] = Field(default_factory=list)
     grocery_items: list[GroceryItemOut] = Field(default_factory=list)
     unmatched_assignees: list[str] = Field(default_factory=list)

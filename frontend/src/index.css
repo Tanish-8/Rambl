@@ -3077,6 +3077,200 @@ a:focus-visible {
   gap: 10px;
 }
 
+/* Prompt 10: Long-Term Goals Strip */
+.goals-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card);
+}
+
+.goals-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.goals-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.goals-heading {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 650;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+
+.goals-count {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.goals-caption {
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+.goals-empty {
+  margin: 0;
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg);
+  font-size: 0.86rem;
+  color: var(--ink-muted);
+}
+
+.goals-skeleton-grid,
+.goals-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.goal-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+}
+
+.goal-card.is-achieved {
+  border-left-color: var(--ink-muted);
+  opacity: 0.78;
+}
+
+.goal-card.is-dropped {
+  border-left-color: var(--border-strong);
+  opacity: 0.65;
+}
+
+.goal-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.goal-title {
+  margin: 0;
+  font-size: 0.94rem;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.4;
+}
+
+.goal-card.is-achieved .goal-title,
+.goal-card.is-dropped .goal-title {
+  text-decoration: line-through;
+  color: var(--ink-muted);
+}
+
+.goal-status-label {
+  font-family: var(--font-mono);
+  font-size: 0.69rem;
+  font-weight: 650;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.goal-status-label.is-achieved {
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border-strong);
+}
+
+.goal-status-label.is-dropped {
+  background: var(--surface);
+  color: var(--ink-muted);
+  border: 1px solid var(--border);
+}
+
+.goal-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.goal-target-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.8rem;
+  color: var(--ink-secondary);
+}
+
+.goal-days-left {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.goal-days-left.is-past {
+  color: var(--danger-ink);
+}
+
+.goal-note {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--ink-secondary);
+  line-height: 1.4;
+}
+
+.goal-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+
+.goal-delete-btn {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 0.74rem;
+  cursor: pointer;
+  transition: color 140ms ease, border-color 140ms ease, background-color 140ms ease;
+}
+
+.goal-delete-btn:hover:not(:disabled) {
+  color: var(--danger-ink);
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+}
+
+.goal-delete-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .invite-hint-note {
   margin: 0;
   font-size: 0.78rem;
@@ -3169,6 +3363,11 @@ a:focus-visible {
 }
 
 @media (max-width: 680px) {
+  .goals-grid,
+  .goals-skeleton-grid {
+    grid-template-columns: 1fr;
+  }
+
   .grocery-add-form,
   .family-member-form {
     grid-template-columns: 1fr;
@@ -3243,7 +3442,8 @@ a:focus-visible {
   .member-filter-chip,
   .join-member-card,
   .task-action-pill,
-  .khata-undo-btn {
+  .khata-undo-btn,
+  .goal-delete-btn {
     transition: none;
   }
 

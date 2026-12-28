@@ -55,6 +55,7 @@ from backend.schemas import (
     DocumentProposalResponse,
     DuesReminderDraftRequest,
     DuesReminderDraftResponse,
+    ExtractedGoal,
     ExtractedGroceryItem,
     ExtractedLedgerEntry,
     FamilyCaptureCancelRequest,
@@ -72,6 +73,10 @@ from backend.schemas import (
     FamilyMemberOut,
     FamilyMemberUpdateRequest,
     FamilyProposedTask,
+    GoalCreateRequest,
+    GoalListResponse,
+    GoalOut,
+    GoalPatchRequest,
     GroceryClearResponse,
     GroceryCreateRequest,
     GroceryItemOut,
@@ -779,12 +784,14 @@ def create_app(
 
         extracted_ledger: list[ExtractedLedgerEntry] = []
         extracted_groceries: list[ExtractedGroceryItem] = []
+        extracted_goals: list[ExtractedGoal] = []
         unmatched_assignees: list[str] = []
 
         if is_family:
             (
                 extracted_tasks,
                 extracted_groceries,
+                extracted_goals,
                 unmatched_assignees,
                 fallback_used,
             ) = await app_pipeline.extract_family_capture(
@@ -795,7 +802,12 @@ def create_app(
                 intent_hint=decision.intent if decision else None,
             )
         else:
-            extracted_tasks, extracted_ledger, fallback_used = await app_pipeline.extract_capture(
+            (
+                extracted_tasks,
+                extracted_ledger,
+                extracted_goals,
+                fallback_used,
+            ) = await app_pipeline.extract_capture(
                 transcript,
                 include_ledger=is_business,
                 vocabulary=profile.vocabulary,
@@ -886,6 +898,13 @@ def create_app(
             if extracted_tasks
             else []
         )
+        saved_goals: list[GoalOut] = (
+            await asyncio.to_thread(
+                db.insert_goals, app_settings.db_path, extracted_goals, profile.id
+            )
+            if extracted_goals
+            else []
+        )
         if is_family and saved_tasks:
             await asyncio.to_thread(
                 db.create_assigned_notifications,
@@ -895,7 +914,7 @@ def create_app(
                 actor_member_id=valid_actor_id,
             )
 
-        # Business khata confirm-before-save: tasks save immediately, ledger waits for confirm.
+        # Business khata confirm-before-save: tasks & goals save immediately, ledger waits.
         valid_proposed_ledger = [
             entry
             for entry in extracted_ledger
@@ -939,6 +958,7 @@ def create_app(
                 transcript=transcript,
                 language_code=language_code,
                 tasks=saved_tasks,
+                goals=saved_goals,
                 ledger_entries=[],
                 grocery_items=[],
                 unmatched_assignees=[],
@@ -987,6 +1007,7 @@ def create_app(
             script=profile.script,
             ledger_entries=extracted_ledger,
             grocery_items=extracted_groceries,
+            goals=extracted_goals,
             unmatched_assignees=unmatched_assignees,
         )
 
@@ -1010,6 +1031,7 @@ def create_app(
             transcript=transcript,
             language_code=language_code,
             tasks=saved_tasks,
+            goals=saved_goals,
             ledger_entries=saved_ledger,
             grocery_items=saved_groceries,
             unmatched_assignees=unmatched_assignees,
@@ -1857,6 +1879,59 @@ def create_app(
             )
         return DeleteResponse(deleted=True, id=notification_id)
 
+    # ---- Long-Term Goals API ----
+
+    @application.get("/api/goals", response_model=GoalListResponse)
+    async def list_goals_route(profile_id: str = Query(...)) -> GoalListResponse:
+        profile = await _require_profile(profile_id)
+        goals = await asyncio.to_thread(db.list_goals, app_settings.db_path, profile.id)
+        return GoalListResponse(profile_id=profile.id, goals=goals)
+
+    @application.post(
+        "/api/goals",
+        response_model=GoalOut,
+        status_code=status.HTTP_201_CREATED,
+    )
+    @limiter.limit(app_settings.rate_limit)
+    async def create_goal_route(
+        request: Request,
+        payload: GoalCreateRequest,
+    ) -> GoalOut:
+        del request
+        await _require_profile(payload.profile_id)
+        return await asyncio.to_thread(db.create_goal, app_settings.db_path, payload)
+
+    @application.patch("/api/goals/{goal_id}", response_model=GoalOut)
+    @limiter.limit(app_settings.rate_limit)
+    async def patch_goal_route(
+        request: Request,
+        goal_id: int,
+        payload: GoalPatchRequest,
+    ) -> GoalOut:
+        del request
+        updated = await asyncio.to_thread(db.update_goal, app_settings.db_path, goal_id, payload)
+        if updated is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Goal not found.",
+            )
+        return updated
+
+    @application.delete("/api/goals/{goal_id}", response_model=DeleteResponse)
+    @limiter.limit(app_settings.rate_limit)
+    async def delete_goal_route(
+        request: Request,
+        goal_id: int,
+    ) -> DeleteResponse:
+        del request
+        deleted = await asyncio.to_thread(db.delete_goal, app_settings.db_path, goal_id)
+        if not deleted:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Goal not found.",
+            )
+        return DeleteResponse(deleted=True, id=goal_id)
+
     # ---- Digest & Morning Briefing ----
 
     @application.post("/api/digest", response_model=DigestResponse)
@@ -1869,6 +1944,8 @@ def create_app(
         req_profile_id = payload.profile_id if payload is not None else DEFAULT_PROFILE_ID
         profile = await _require_profile(req_profile_id)
         tasks = await asyncio.to_thread(db.list_tasks, app_settings.db_path, profile.id)
+        all_goals = await asyncio.to_thread(db.list_goals, app_settings.db_path, profile.id)
+        active_goals = [g for g in all_goals if g.status == "active"]
         pending_grocery_count = 0
         if profile.kind == "family" and app_settings.enable_family:
             groceries = await asyncio.to_thread(
@@ -1882,6 +1959,7 @@ def create_app(
             script=profile.script,
             speaker_override=profile.tts_speaker,
             pending_grocery_count=pending_grocery_count,
+            active_goals=active_goals,
         )
         return DigestResponse(
             digest_text=digest_text,

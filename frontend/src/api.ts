@@ -13,6 +13,9 @@ import type {
   FamilyMember,
   FamilyMemberListResponse,
   FamilyRole,
+  Goal,
+  GoalListResponse,
+  GoalStatus,
   GroceryItem,
   GroceryListResponse,
   HealthResponse,
@@ -176,6 +179,31 @@ export async function fetchTasks(profileId: string): Promise<Task[]> {
   })
   const data = await parseResponse<TaskListResponse>(response)
   return data.tasks
+}
+
+export async function fetchGoals(profileId: string): Promise<Goal[]> {
+  const params = new URLSearchParams({ profile_id: profileId })
+  const response = await fetch(`${API_BASE}/api/goals?${params.toString()}`, {
+    method: 'GET',
+  })
+  const data = await parseResponse<GoalListResponse>(response)
+  return data.goals
+}
+
+export async function updateGoalStatus(goalId: number, status: GoalStatus): Promise<Goal> {
+  const response = await fetch(`${API_BASE}/api/goals/${goalId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status }),
+  })
+  return parseResponse<Goal>(response)
+}
+
+export async function deleteGoal(goalId: number): Promise<DeleteResponse> {
+  const response = await fetch(`${API_BASE}/api/goals/${goalId}`, {
+    method: 'DELETE',
+  })
+  return parseResponse<DeleteResponse>(response)
 }
 
 export async function uploadVoiceTasks(

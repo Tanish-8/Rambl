@@ -17,6 +17,7 @@ from backend.schemas import (
     DEFAULT_PROFILE_ID,
     MAX_FAMILY_MEMBERS,
     MAX_GROCERY_QTY_LEN,
+    ExtractedGoal,
     ExtractedGroceryItem,
     ExtractedLedgerEntry,
     ExtractedTask,
@@ -25,6 +26,9 @@ from backend.schemas import (
     FamilyMemberCreateRequest,
     FamilyMemberOut,
     FamilyMemberUpdateRequest,
+    GoalCreateRequest,
+    GoalOut,
+    GoalPatchRequest,
     GroceryItemOut,
     LedgerEntryOut,
     LedgerSummary,
@@ -39,10 +43,12 @@ from backend.schemas import (
 )
 from backend.time_utils import (
     RecurrenceType,
+    compute_goal_days_left,
     compute_next_occurrence,
     is_task_overdue,
     now_ist,
     parse_iso_ist,
+    resolve_goal_target_date,
 )
 
 INVITE_TTL_DAYS = 7
@@ -221,6 +227,23 @@ def _row_to_ledger(row: sqlite3.Row) -> LedgerEntryOut:
         kind=row["kind"],
         amount_inr=int(row["amount_inr"]),
         party_name=str(row["party_name"]) if row["party_name"] is not None else None,
+        note=str(row["note"] or ""),
+        created_at=str(row["created_at"]),
+    )
+
+
+def _row_to_goal(row: sqlite3.Row, reference_now: datetime | None = None) -> GoalOut:
+    target_date = str(row["target_date"]) if row["target_date"] is not None else None
+    raw_status = str(row["status"] or "active")
+    status_val = raw_status if raw_status in ("active", "achieved", "dropped") else "active"
+    return GoalOut(
+        id=int(row["id"]),
+        profile_id=str(row["profile_id"]),
+        title=str(row["title"]),
+        target_hint=str(row["target_hint"] or ""),
+        target_date=target_date,
+        days_left=compute_goal_days_left(target_date, reference_now=reference_now),
+        status=status_val,  # type: ignore[arg-type]
         note=str(row["note"] or ""),
         created_at=str(row["created_at"]),
     )
@@ -666,6 +689,23 @@ def init_db(db_path: Path) -> None:
             """
         )
 
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS goals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id TEXT NOT NULL REFERENCES profiles(id),
+                title TEXT NOT NULL,
+                target_hint TEXT NOT NULL DEFAULT '',
+                target_date TEXT,
+                status TEXT NOT NULL DEFAULT 'active' CHECK (
+                    status IN ('active', 'achieved', 'dropped')
+                ),
+                note TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+
 
 # ---- Profiles CRUD ----
 
@@ -888,9 +928,18 @@ def delete_profile(db_path: Path, profile_id: str, *, force: bool = False) -> st
                 "SELECT COUNT(*) FROM grocery_items WHERE profile_id = ?", (profile_id,)
             ).fetchone()[0]
         )
-        if (task_count > 0 or ledger_count > 0 or member_count > 0 or grocery_count > 0) and (
-            not force
-        ):
+        goal_count = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM goals WHERE profile_id = ?", (profile_id,)
+            ).fetchone()[0]
+        )
+        if (
+            task_count > 0
+            or ledger_count > 0
+            or member_count > 0
+            or grocery_count > 0
+            or goal_count > 0
+        ) and (not force):
             return "has_data"
 
         if force:
@@ -900,6 +949,7 @@ def delete_profile(db_path: Path, profile_id: str, *, force: bool = False) -> st
             conn.execute("DELETE FROM tasks WHERE profile_id = ?", (profile_id,))
             conn.execute("DELETE FROM family_members WHERE profile_id = ?", (profile_id,))
             conn.execute("DELETE FROM ledger_entries WHERE profile_id = ?", (profile_id,))
+            conn.execute("DELETE FROM goals WHERE profile_id = ?", (profile_id,))
         else:
             conn.execute("DELETE FROM family_invites WHERE profile_id = ?", (profile_id,))
 
@@ -2477,6 +2527,7 @@ def reset_and_seed_demo_data(
         conn.execute("DELETE FROM grocery_items")
         conn.execute("DELETE FROM tasks")
         conn.execute("DELETE FROM ledger_entries")
+        conn.execute("DELETE FROM goals")
         conn.execute("DELETE FROM family_members")
         conn.execute("DELETE FROM briefing_cache")
         conn.execute("DELETE FROM translation_cache")
@@ -2779,3 +2830,181 @@ def reset_and_seed_demo_data(
         )
 
     return list_profiles(db_path)
+
+
+# ---- Long-Term Goals CRUD ----
+
+
+def list_goals(
+    db_path: Path,
+    profile_id: str,
+    reference_now: datetime | None = None,
+) -> list[GoalOut]:
+    """List goals strictly scoped to profile_id (active first, nearest target date first)."""
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT id, profile_id, title, target_hint, target_date, status, note, created_at
+            FROM goals
+            WHERE profile_id = ?
+            ORDER BY
+                CASE status WHEN 'active' THEN 0 WHEN 'achieved' THEN 1 ELSE 2 END ASC,
+                CASE WHEN target_date IS NULL THEN 1 ELSE 0 END ASC,
+                target_date ASC,
+                id DESC
+            """,
+            (profile_id,),
+        ).fetchall()
+    return [_row_to_goal(row, reference_now=reference_now) for row in rows]
+
+
+def insert_goals(
+    db_path: Path,
+    goals: Sequence[ExtractedGoal],
+    profile_id: str,
+    reference_now: datetime | None = None,
+) -> list[GoalOut]:
+    """Insert extracted long-term goals for profile_id."""
+    now_iso = (
+        reference_now.astimezone(UTC).isoformat()
+        if reference_now is not None
+        else datetime.now(UTC).isoformat()
+    )
+    created: list[GoalOut] = []
+    with _connect(db_path) as conn:
+        for goal in goals:
+            resolved_date = goal.target_date or resolve_goal_target_date(
+                goal.target_hint or goal.title,
+                reference_now=reference_now,
+            )
+            cursor = conn.execute(
+                """
+                INSERT INTO goals (
+                    profile_id, title, target_hint, target_date, status, note, created_at
+                )
+                VALUES (?, ?, ?, ?, 'active', ?, ?)
+                """,
+                (
+                    profile_id,
+                    goal.title,
+                    goal.target_hint,
+                    resolved_date,
+                    goal.note,
+                    now_iso,
+                ),
+            )
+            goal_id = int(cursor.lastrowid or 0)
+            created.append(
+                GoalOut(
+                    id=goal_id,
+                    profile_id=profile_id,
+                    title=goal.title,
+                    target_hint=goal.target_hint,
+                    target_date=resolved_date,
+                    days_left=compute_goal_days_left(resolved_date, reference_now=reference_now),
+                    status="active",
+                    note=goal.note,
+                    created_at=now_iso,
+                )
+            )
+    return created
+
+
+def create_goal(
+    db_path: Path,
+    payload: GoalCreateRequest,
+    reference_now: datetime | None = None,
+) -> GoalOut:
+    """Create a single long-term goal manually."""
+    resolved_date = payload.target_date or resolve_goal_target_date(
+        payload.target_hint or payload.title,
+        reference_now=reference_now,
+    )
+    created = insert_goals(
+        db_path,
+        [
+            ExtractedGoal(
+                title=payload.title,
+                target_hint=payload.target_hint,
+                target_date=resolved_date,
+                note=payload.note,
+            )
+        ],
+        payload.profile_id,
+        reference_now=reference_now,
+    )
+    return created[0]
+
+
+def update_goal(
+    db_path: Path,
+    goal_id: int,
+    payload: GoalPatchRequest,
+    reference_now: datetime | None = None,
+) -> GoalOut | None:
+    """Update a goal's status, title, target_hint, target_date, or note."""
+    with _connect(db_path) as conn:
+        existing = conn.execute(
+            """
+            SELECT id, profile_id, title, target_hint, target_date, status, note, created_at
+            FROM goals
+            WHERE id = ?
+            """,
+            (goal_id,),
+        ).fetchone()
+        if existing is None:
+            return None
+
+        title = (
+            payload.title
+            if "title" in payload.model_fields_set and payload.title is not None
+            else str(existing["title"])
+        )
+        target_hint = (
+            payload.target_hint
+            if "target_hint" in payload.model_fields_set and payload.target_hint is not None
+            else str(existing["target_hint"] or "")
+        )
+        if "target_date" in payload.model_fields_set:
+            target_date = payload.target_date
+        elif "target_hint" in payload.model_fields_set and existing["target_date"] is None:
+            target_date = resolve_goal_target_date(target_hint, reference_now=reference_now)
+        else:
+            target_date = (
+                str(existing["target_date"]) if existing["target_date"] is not None else None
+            )
+        status_val = (
+            payload.status
+            if "status" in payload.model_fields_set and payload.status is not None
+            else str(existing["status"])
+        )
+        note = (
+            payload.note
+            if "note" in payload.model_fields_set and payload.note is not None
+            else str(existing["note"] or "")
+        )
+
+        conn.execute(
+            """
+            UPDATE goals
+            SET title = ?, target_hint = ?, target_date = ?, status = ?, note = ?
+            WHERE id = ?
+            """,
+            (title, target_hint, target_date, status_val, note, goal_id),
+        )
+        updated = conn.execute(
+            """
+            SELECT id, profile_id, title, target_hint, target_date, status, note, created_at
+            FROM goals
+            WHERE id = ?
+            """,
+            (goal_id,),
+        ).fetchone()
+    return _row_to_goal(updated, reference_now=reference_now) if updated is not None else None
+
+
+def delete_goal(db_path: Path, goal_id: int) -> bool:
+    """Delete a goal by ID."""
+    with _connect(db_path) as conn:
+        cursor = conn.execute("DELETE FROM goals WHERE id = ?", (goal_id,))
+        return cursor.rowcount > 0

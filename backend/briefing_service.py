@@ -18,10 +18,17 @@ from backend.languages import (
     get_llm_language_instruction,
     user_input_has_hindi,
 )
-from backend.sarvam_service import SarvamPipeline, SarvamUpstreamError
+from backend.sarvam_service import (
+    SarvamPipeline,
+    SarvamUpstreamError,
+    format_goal_spoken_summary,
+    format_goal_target_suffix,
+    pick_nearest_active_goal,
+)
 from backend.schemas import (
     BriefingCard,
     FamilyMemberOut,
+    GoalOut,
     GroceryItemOut,
     LedgerSummary,
     ProfileOut,
@@ -600,6 +607,54 @@ def _build_family_section(
     return cards, facts, required, " ".join(spoken_bits)
 
 
+def _build_goals_section(
+    active_goals: Sequence[GoalOut],
+    *,
+    language_mix: str,
+    script: str,
+    reference_now: datetime | None = None,
+) -> tuple[list[BriefingCard], list[str], list[str], str]:
+    """Build deterministic active goals briefing card, facts, guard numbers, and speech."""
+    active = [g for g in active_goals if g.status == "active"]
+    nearest = pick_nearest_active_goal(active)
+    if nearest is None:
+        return [], [], [], ""
+
+    fetched_iso = now_ist(reference_now).isoformat(timespec="seconds")
+    count = len(active)
+    nearest_suffix = format_goal_target_suffix(nearest)
+
+    summary_items: list[str] = []
+    for goal in active[:4]:
+        g_suffix = format_goal_target_suffix(goal)
+        days_bit = ""
+        if goal.days_left is not None:
+            if goal.days_left == 0:
+                days_bit = " (target today)"
+            elif goal.days_left > 0:
+                days_bit = f" ({goal.days_left}d left)"
+            else:
+                days_bit = f" ({abs(goal.days_left)}d past target)"
+        summary_items.append(f"{goal.title}{g_suffix}{days_bit}")
+
+    card = BriefingCard(
+        title=f"Active goals ({count})",
+        body=" · ".join(summary_items),
+        source="Your Goals",
+        source_url=None,
+        fetched_at=fetched_iso,
+        stale=False,
+        meta_note="Long-term goals",
+    )
+    facts = [
+        f"Active goals ({count}): nearest goal is {nearest.title}{nearest_suffix}. "
+        "Do NOT invent any progress percentage."
+    ]
+    required = [str(count)]
+    spoken = format_goal_spoken_summary(active, language_mix=language_mix, script=script)
+    return [card], facts, required, spoken
+
+
 def build_briefing_facts(
     *,
     profile: ProfileOut,
@@ -608,13 +663,17 @@ def build_briefing_facts(
     ledger_summary: LedgerSummary | None = None,
     family_members: Sequence[FamilyMemberOut] = (),
     pending_groceries: Sequence[GroceryItemOut] = (),
+    active_goals: Sequence[GoalOut] = (),
     reference_now: datetime | None = None,
 ) -> BriefingFacts:
     """Deterministically assemble cards, facts block, guard numbers, and fallback spoken script."""
     open_tasks = [t for t in tasks if not t.done]
     overdue_tasks = [t for t in open_tasks if t.overdue]
     today_tasks = [t for t in open_tasks if t.when == "today" and not t.overdue]
-    allow_user_devanagari = user_input_has_hindi([t.title for t in open_tasks])
+    active_only_goals = [g for g in active_goals if g.status == "active"]
+    allow_user_devanagari = user_input_has_hindi(
+        [t.title for t in open_tasks] + [g.title for g in active_only_goals]
+    )
     lang = get_language_spec(profile.language_mix).language_mix
     script = profile.script
 
@@ -782,6 +841,19 @@ def build_briefing_facts(
 
     facts_lines.append(suggestion_fact)
 
+    # Long-term goals (deterministic count + nearest target, zero invented progress %)
+    goals_spoken = ""
+    if active_only_goals:
+        g_cards, g_facts, g_req, goals_spoken = _build_goals_section(
+            active_only_goals,
+            language_mix=lang,
+            script=script,
+            reference_now=reference_now,
+        )
+        cards.extend(g_cards)
+        facts_lines.extend(g_facts)
+        required_numbers.extend(g_req)
+
     # Assemble natural deterministic template (skips zero counts, stays <= 120 words)
     script_parts: list[str] = [_greeting(lang, script, reference_now)]
     if overdue_tasks:
@@ -819,6 +891,8 @@ def build_briefing_facts(
         script_parts.append(khata_spoken)
     if ext_spoken:
         script_parts.append(ext_spoken)
+    if goals_spoken:
+        script_parts.append(goals_spoken)
     script_parts.append(suggestion_spoken)
 
     deterministic_script = _cap_words(" ".join(script_parts), BRIEFING_MAX_WORDS)
@@ -956,6 +1030,11 @@ async def generate_morning_briefing(
         all_groceries = await asyncio.to_thread(db.list_grocery_items, db_path, profile.id)
         pending_groceries = [g for g in all_groceries if not g.done]
 
+    all_goals = await asyncio.to_thread(
+        db.list_goals, db_path, profile.id, reference_now=reference_now
+    )
+    active_goals = [g for g in all_goals if g.status == "active"]
+
     facts = build_briefing_facts(
         profile=profile,
         tasks=tasks,
@@ -963,6 +1042,7 @@ async def generate_morning_briefing(
         ledger_summary=ledger_summary,
         family_members=family_members,
         pending_groceries=pending_groceries,
+        active_goals=active_goals,
         reference_now=reference_now,
     )
 

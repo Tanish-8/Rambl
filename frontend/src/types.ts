@@ -17,6 +17,7 @@ export type LanguageMix =
   | 'od-en'
 export type ScriptMode = 'native' | 'roman'
 export type LedgerKind = 'sale' | 'expense' | 'udhaar_given' | 'udhaar_received'
+export type GoalStatus = 'active' | 'achieved' | 'dropped'
 export type RecurrenceType = 'none' | 'daily' | 'weekly' | 'monthly'
 export type FamilyRole =
   | 'dad'
@@ -314,10 +315,28 @@ export interface DemoResetResponse {
   summary: string
 }
 
+export interface Goal {
+  id: number
+  profile_id: string
+  title: string
+  target_hint: string
+  target_date: string | null
+  days_left: number | null
+  status: GoalStatus
+  note: string
+  created_at: string
+}
+
+export interface GoalListResponse {
+  profile_id: string
+  goals: Goal[]
+}
+
 export interface VoiceTasksResponse {
   transcript: string
   language_code: string | null
   tasks: Task[]
+  goals?: Goal[]
   ledger_entries: LedgerEntry[]
   grocery_items?: GroceryItem[]
   unmatched_assignees?: string[]

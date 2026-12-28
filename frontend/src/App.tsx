@@ -28,6 +28,7 @@ import {
   confirmKhataCapture,
   createGroceryItem,
   createLedgerEntry,
+  deleteGoal,
   deleteGroceryItem,
   deleteLedgerEntry,
   deleteTask,
@@ -35,6 +36,7 @@ import {
   fetchBriefing,
   fetchDigest,
   fetchFamilyMembers,
+  fetchGoals,
   fetchGroceryItems,
   fetchHealth,
   fetchLedger,
@@ -45,6 +47,7 @@ import {
   toggleGroceryDone,
   toggleTaskDone,
   undoKhataEntries,
+  updateGoalStatus,
   updateTaskReminder,
   uploadVoiceTasks,
 } from './api'
@@ -53,6 +56,7 @@ import { BriefingPanel } from './components/BriefingPanel'
 import { CaptureDock } from './components/CaptureDock'
 import { FamilyJoinPage } from './components/FamilyJoinPage'
 import { FamilyMembersBar } from './components/FamilyMembersBar'
+import { GoalsPanel } from './components/GoalsPanel'
 import { GroceryPanel } from './components/GroceryPanel'
 import { KhataPanel } from './components/KhataPanel'
 import { OnboardingFlow } from './components/OnboardingFlow'
@@ -67,6 +71,8 @@ import type {
   FamilyCaptureProposal,
   FamilyInviteJoinResponse,
   FamilyMember,
+  Goal,
+  GoalStatus,
   GroceryItem,
   KhataCaptureProposal,
   LedgerEntry,
@@ -214,6 +220,10 @@ export default function App() {
   const [tasks, setTasks] = useState<Task[]>([])
   const [isLoadingTasks, setIsLoadingTasks] = useState(false)
 
+  const [goals, setGoals] = useState<Goal[]>([])
+  const [isLoadingGoals, setIsLoadingGoals] = useState(false)
+  const [pendingGoalIds, setPendingGoalIds] = useState<Set<number>>(new Set())
+
   const [ledgerEntries, setLedgerEntries] = useState<LedgerEntry[]>([])
   const [ledgerSummary, setLedgerSummary] = useState<LedgerSummary>(EMPTY_LEDGER_SUMMARY)
   const [isLoadingLedger, setIsLoadingLedger] = useState(false)
@@ -282,14 +292,16 @@ export default function App() {
   const syncFamilySpace = useCallback(async () => {
     if (!activeProfileId || !isFamilySpace) return
     try {
-      const [latestTasks, latestGroceries, latestMembers] = await Promise.all([
+      const [latestTasks, latestGroceries, latestMembers, latestGoals] = await Promise.all([
         fetchTasks(activeProfileId),
         fetchGroceryItems(activeProfileId),
         fetchFamilyMembers(activeProfileId),
+        fetchGoals(activeProfileId),
       ])
       setTasks(latestTasks)
       setGroceryItems(latestGroceries)
       setFamilyMembers(latestMembers)
+      setGoals(latestGoals)
     } catch {
       // Background sync failure should never interrupt the dashboard.
     }
@@ -484,10 +496,15 @@ export default function App() {
     const currentId = activeProfileId
 
     async function loadSpaceData() {
+      setIsLoadingGoals(true)
       try {
-        const loadedTasks = await fetchTasks(currentId)
+        const [loadedTasks, loadedGoals] = await Promise.all([
+          fetchTasks(currentId),
+          fetchGoals(currentId).catch(() => [] as Goal[]),
+        ])
         if (!cancelled) {
           setTasks(loadedTasks)
+          setGoals(loadedGoals)
         }
       } catch (err) {
         if (!cancelled) {
@@ -500,6 +517,7 @@ export default function App() {
       } finally {
         if (!cancelled) {
           setIsLoadingTasks(false)
+          setIsLoadingGoals(false)
         }
       }
 
@@ -554,6 +572,7 @@ export default function App() {
       setBriefingError(null)
       setLastCapture(null)
       setTasks([])
+      setGoals([])
       setLedgerEntries([])
       setLedgerSummary(EMPTY_LEDGER_SUMMARY)
       setFamilyMembers([])
@@ -655,6 +674,7 @@ export default function App() {
       setProfiles(remainingProfiles)
       setActiveProfileId(null)
       setTasks([])
+      setGoals([])
       setLedgerEntries([])
       setLedgerSummary(EMPTY_LEDGER_SUMMARY)
       setFamilyMembers([])
@@ -696,6 +716,7 @@ export default function App() {
         writeStoredActiveProfileId(null)
         setActiveProfileId(null)
         setTasks([])
+        setGoals([])
         setLedgerEntries([])
         setLedgerSummary(EMPTY_LEDGER_SUMMARY)
         setFamilyMembers([])
@@ -721,6 +742,15 @@ export default function App() {
           const existingIds = new Set(result.tasks.map((t) => t.id))
           const filtered = prev.filter((t) => !existingIds.has(t.id))
           return [...result.tasks, ...filtered]
+        })
+      }
+
+      if (result.goals && result.goals.length > 0) {
+        setGoals((prev) => {
+          const incoming = result.goals ?? []
+          const existingIds = new Set(incoming.map((g) => g.id))
+          const filtered = prev.filter((g) => !existingIds.has(g.id))
+          return [...incoming, ...filtered]
         })
       }
 
@@ -1164,6 +1194,44 @@ export default function App() {
       setPendingTaskIds((prev) => {
         const next = new Set(prev)
         next.delete(taskId)
+        return next
+      })
+    }
+  }, [])
+
+  const handleUpdateGoalStatus = useCallback(async (goalId: number, status: GoalStatus) => {
+    setErrorMessage(null)
+    setPendingGoalIds((prev) => new Set(prev).add(goalId))
+    try {
+      const updated = await updateGoalStatus(goalId, status)
+      setGoals((prev) => prev.map((g) => (g.id === updated.id ? updated : g)))
+    } catch (err) {
+      const msg =
+        err instanceof ApiRequestError ? err.message : 'Could not update that goal.'
+      setErrorMessage(msg)
+    } finally {
+      setPendingGoalIds((prev) => {
+        const next = new Set(prev)
+        next.delete(goalId)
+        return next
+      })
+    }
+  }, [])
+
+  const handleDeleteGoal = useCallback(async (goalId: number) => {
+    setErrorMessage(null)
+    setPendingGoalIds((prev) => new Set(prev).add(goalId))
+    try {
+      await deleteGoal(goalId)
+      setGoals((prev) => prev.filter((g) => g.id !== goalId))
+    } catch (err) {
+      const msg =
+        err instanceof ApiRequestError ? err.message : 'Could not delete that goal.'
+      setErrorMessage(msg)
+    } finally {
+      setPendingGoalIds((prev) => {
+        const next = new Set(prev)
+        next.delete(goalId)
         return next
       })
     }
@@ -1798,6 +1866,15 @@ export default function App() {
                 onDeleteTask={(id) => void handleDeleteTask(id)}
                 onMarkCantDo={handleMarkCantDo}
                 onClaimTask={handleClaimTask}
+              />
+
+              {/* 4. Long-term Goals (all spaces) */}
+              <GoalsPanel
+                goals={goals}
+                isLoading={isLoadingGoals}
+                pendingGoalIds={pendingGoalIds}
+                onUpdateStatus={handleUpdateGoalStatus}
+                onDeleteGoal={handleDeleteGoal}
               />
 
               {/* 4. Grocery checklist below board for Family spaces */}

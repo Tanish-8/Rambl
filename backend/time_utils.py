@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import calendar
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -308,3 +308,178 @@ def compute_next_occurrence(
         due_hint = f"Monthly · Day {next_dt.day}"
 
     return next_dt.isoformat(timespec="seconds"), when_bucket, due_hint
+
+
+# ---- Long-Term Goal Target Date Helpers ----
+
+_MONTH_NAME_MAP: dict[str, int] = {
+    "jan": 1,
+    "january": 1,
+    "feb": 2,
+    "february": 2,
+    "mar": 3,
+    "march": 3,
+    "apr": 4,
+    "april": 4,
+    "may": 5,
+    "jun": 6,
+    "june": 6,
+    "jul": 7,
+    "july": 7,
+    "aug": 8,
+    "august": 8,
+    "sep": 9,
+    "sept": 9,
+    "september": 9,
+    "oct": 10,
+    "october": 10,
+    "nov": 11,
+    "november": 11,
+    "dec": 12,
+    "december": 12,
+}
+
+_ISO_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
+_NEXT_YEAR_RE = re.compile(
+    r"\b(?:by\s+)?(?:the\s+)?(?:end\s+of\s+)?next\s+year\b",
+    re.IGNORECASE,
+)
+_END_OF_YEAR_RE = re.compile(
+    r"\b(?:(?:by\s+)?(?:the\s+)?end\s+of\s+(?:the\s+|this\s+)?year|"
+    r"(?:by\s+)?year[\s-]?end|"
+    r"by\s+this\s+year)\b",
+    re.IGNORECASE,
+)
+_IN_N_MONTHS_RE = re.compile(
+    r"\b(?:in|within|after)\s+(?P<num>\d{1,3}|a|an|one)\s+months?\b",
+    re.IGNORECASE,
+)
+_IN_N_YEARS_RE = re.compile(
+    r"\b(?:in|within|after)\s+(?P<num>\d{1,2}|a|an|one)\s+years?\b",
+    re.IGNORECASE,
+)
+_MONTH_YEAR_RE = re.compile(
+    r"\b(?:by\s+|before\s+|end\s+of\s+)?"
+    r"(?P<month>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"(?:\s+(?P<year>20\d{2}))\b",
+    re.IGNORECASE,
+)
+_BY_MONTH_ONLY_RE = re.compile(
+    r"\b(?:by\s+(?:the\s+end\s+of\s+)?|before\s+|end\s+of\s+)"
+    r"(?P<month>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b",
+    re.IGNORECASE,
+)
+
+
+def _add_months_date(base: date, months: int) -> date:
+    total = (base.month - 1) + months
+    year = base.year + total // 12
+    month = (total % 12) + 1
+    last_day = calendar.monthrange(year, month)[1]
+    return date(year, month, min(base.day, last_day))
+
+
+def normalize_goal_target_date(value: str | None) -> str | None:
+    """Validate and normalize a YYYY-MM-DD goal target date, or return None."""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) >= 10:
+        candidate = cleaned[:10]
+        try:
+            parsed = date.fromisoformat(candidate)
+            return parsed.isoformat()
+        except ValueError:
+            return None
+    return None
+
+
+def resolve_goal_target_date(
+    text: str | None,
+    reference_now: datetime | None = None,
+) -> str | None:
+    """Deterministically resolve clear long-horizon target hints into ISO YYYY-MM-DD.
+
+    Examples:
+      - 'end of the year' / 'by end of year' -> Dec 31 of next occurrence year
+        (current year if today < Dec 31, else next year).
+      - 'next year' / 'end of next year' -> Dec 31 of next year.
+      - 'in 6 months' -> today + 6 calendar months (IST).
+      - 'by June 2027' -> 2027-06-30.
+      - 'someday' / 'before placements' -> None (never invents a date).
+    """
+    if not text or not text.strip():
+        return None
+
+    today = now_ist(reference_now).date()
+
+    iso_match = _ISO_DATE_RE.search(text)
+    if iso_match is not None:
+        normalized = normalize_goal_target_date(iso_match.group(1))
+        if normalized is not None:
+            return normalized
+
+    if _NEXT_YEAR_RE.search(text):
+        return date(today.year + 1, 12, 31).isoformat()
+
+    if _END_OF_YEAR_RE.search(text):
+        this_year_end = date(today.year, 12, 31)
+        if this_year_end > today:
+            return this_year_end.isoformat()
+        return date(today.year + 1, 12, 31).isoformat()
+
+    m_months = _IN_N_MONTHS_RE.search(text)
+    if m_months is not None:
+        raw_n = m_months.group("num").lower()
+        n = 1 if raw_n in ("a", "an", "one") else int(raw_n)
+        if 1 <= n <= 120:
+            return _add_months_date(today, n).isoformat()
+
+    m_years = _IN_N_YEARS_RE.search(text)
+    if m_years is not None:
+        raw_n = m_years.group("num").lower()
+        n = 1 if raw_n in ("a", "an", "one") else int(raw_n)
+        if 1 <= n <= 25:
+            target_year = today.year + n
+            last_day = calendar.monthrange(target_year, today.month)[1]
+            return date(target_year, today.month, min(today.day, last_day)).isoformat()
+
+    m_my = _MONTH_YEAR_RE.search(text)
+    if m_my is not None:
+        month_num = _MONTH_NAME_MAP.get(m_my.group("month").lower())
+        year_num = int(m_my.group("year"))
+        if month_num and today.year <= year_num <= today.year + 25:
+            last_day = calendar.monthrange(year_num, month_num)[1]
+            return date(year_num, month_num, last_day).isoformat()
+
+    m_mon = _BY_MONTH_ONLY_RE.search(text)
+    if m_mon is not None:
+        month_num = _MONTH_NAME_MAP.get(m_mon.group("month").lower())
+        if month_num:
+            last_this = calendar.monthrange(today.year, month_num)[1]
+            candidate = date(today.year, month_num, last_this)
+            if candidate <= today:
+                last_next = calendar.monthrange(today.year + 1, month_num)[1]
+                candidate = date(today.year + 1, month_num, last_next)
+            return candidate.isoformat()
+
+    return None
+
+
+def compute_goal_days_left(
+    target_date: str | None,
+    reference_now: datetime | None = None,
+) -> int | None:
+    """Return integer days from today (IST) until target_date, or None when unknown."""
+    if not target_date:
+        return None
+    try:
+        target = date.fromisoformat(target_date[:10])
+    except ValueError:
+        return None
+    today = now_ist(reference_now).date()
+    return (target - today).days
