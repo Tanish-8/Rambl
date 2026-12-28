@@ -6,16 +6,12 @@ import {
   Check,
   GraduationCap,
   Home,
-  Loader2,
-  Mic,
   Play,
   SlidersHorizontal,
-  Square,
   Store,
   Volume2,
   X,
 } from 'lucide-react'
-import { motion } from 'motion/react'
 import {
   ApiRequestError,
   confirmProfileSetup,
@@ -32,16 +28,27 @@ import type {
   ProfileSetupProposalResponse,
   ScriptMode,
 } from '../types'
-import { LANGUAGE_OPTIONS } from '../utils/languages'
+import { getLanguageOption, LANGUAGE_OPTIONS } from '../utils/languages'
+import { VoiceOrb, type VoiceOrbState } from './VoiceOrb'
 
 interface OnboardingFlowProps {
   existingCount: number
+  initialLanguage?: LanguageMix
+  initialStep?: 1 | 2
   isPlayingAudio: boolean
   onPlayConfirmationAudio: (base64Audio: string, mimeType: string) => void
   onStopAudio: () => void
   onComplete: (profile: Profile) => void
   onOpenAdmin: () => void
+  onBackToLanding?: () => void
 }
+
+const PROGRESS_STEPS: ReadonlyArray<{ num: 1 | 2 | 3 | 4; label: string }> = [
+  { num: 1, label: 'Language' },
+  { num: 2, label: 'Space' },
+  { num: 3, label: 'Tell Rambl' },
+  { num: 4, label: 'Confirm' },
+]
 
 const KIND_OPTIONS: ReadonlyArray<{
   kind: ProfileKind
@@ -55,22 +62,21 @@ const KIND_OPTIONS: ReadonlyArray<{
     title: 'Business',
     description: 'Daily tasks, voice khata for sales & udhaar, and morning market updates.',
     promptTitle: 'Tell Rambl about your business',
-    example:
-      'e.g. Sri Lakshmi Kirana, Ramesh owner, Telugu-English mix, briefing at 08:30',
+    example: 'e.g. Sri Lakshmi Kirana, Ramesh owner, briefing at 08:30',
   },
   {
     kind: 'student',
     title: 'Student',
     description: 'Classes, project tasks, spoken reminders, and a daily AI news briefing.',
     promptTitle: 'Tell Rambl about your studies',
-    example: 'e.g. Tanish B.Tech CSE student, Telugu-English mix, AI models and labs',
+    example: 'e.g. Tanish B.Tech CSE student, AI models and lab deadlines',
   },
   {
     kind: 'family',
     title: 'Family',
-    description: 'Household errands, bill reminders, and a calm daily task briefing.',
+    description: 'Shared errands, grocery list, recurring medicine reminders, and family invites.',
     promptTitle: 'Tell Rambl about your home space',
-    example: 'e.g. Family space for monthly bills, groceries, and errands in Telugu-English',
+    example: 'e.g. Family space with Dad, Mom, Tanish for groceries and daily medicine',
   },
 ]
 
@@ -94,39 +100,43 @@ function parseCsv(raw: string): string[] {
     .filter(Boolean)
 }
 
-export function OnboardingFlow({
+export default function OnboardingFlow({
   existingCount,
+  initialLanguage = 'te-en',
+  initialStep = 1,
   isPlayingAudio,
   onPlayConfirmationAudio,
   onStopAudio,
   onComplete,
   onOpenAdmin,
+  onBackToLanding,
 }: OnboardingFlowProps) {
-  const [step, setStep] = useState<1 | 2 | 3>(1)
+  const [step, setStep] = useState<1 | 2 | 3 | 4>(initialStep)
+  const [selectedLang, setSelectedLang] = useState<LanguageMix>(initialLanguage)
   const [selectedKind, setSelectedKind] = useState<ProfileKind | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  // Step 2 voice/text state
+  // Step 3 voice/text state
   const [noteText, setNoteText] = useState('')
   const [isProposing, setIsProposing] = useState(false)
   const [showManualForm, setShowManualForm] = useState(false)
 
-  // Step 2 manual form fallback state
+  // Step 3 manual form fallback state
   const [manualName, setManualName] = useState('')
   const [manualOwner, setManualOwner] = useState('')
   const [manualBusinessName, setManualBusinessName] = useState('')
   const [manualBusinessType, setManualBusinessType] = useState('')
-  const [manualLang, setManualLang] = useState<LanguageMix>('te-en')
   const [manualScript, setManualScript] = useState<ScriptMode>('native')
   const [manualTopics, setManualTopics] = useState('')
   const [manualBriefingTime, setManualBriefingTime] = useState('')
   const [isSavingManual, setIsSavingManual] = useState(false)
 
-  // Step 3 proposal state
+  // Step 4 proposal state
   const [proposal, setProposal] = useState<ProfileSetupProposalResponse | null>(null)
   const [isConfirming, setIsConfirming] = useState(false)
 
   const selectedMeta = KIND_OPTIONS.find((item) => item.kind === selectedKind) ?? KIND_OPTIONS[0]
+  const langOption = getLanguageOption(selectedLang)
 
   async function handleVoiceClip(clip: RecordedClip) {
     setError(null)
@@ -134,7 +144,7 @@ export function OnboardingFlow({
     try {
       const result = await proposeProfileSetupVoice(clip.blob, clip.filename, clip.mimeType, null)
       setProposal(result)
-      setStep(3)
+      setStep(4)
       if (result.confirmation_audio_base64) {
         onPlayConfirmationAudio(result.confirmation_audio_base64, result.audio_mime_type)
       }
@@ -166,12 +176,12 @@ export function OnboardingFlow({
     const trimmed = noteText.trim()
     if (!trimmed || isProposing || isRecording) return
     setError(null)
-    clearRecorderError()
     setIsProposing(true)
     try {
       const result = await proposeProfileSetupText(trimmed, null)
       setProposal(result)
-      setStep(3)
+      setNoteText('')
+      setStep(4)
       if (result.confirmation_audio_base64) {
         onPlayConfirmationAudio(result.confirmation_audio_base64, result.audio_mime_type)
       }
@@ -196,9 +206,8 @@ export function OnboardingFlow({
       kind: selectedKind,
       owner_name: manualOwner.trim(),
       business_name: selectedKind === 'business' ? manualBusinessName.trim() : '',
-      business_type:
-        selectedKind === 'business' ? manualBusinessType.trim().toLowerCase() : '',
-      language_mix: manualLang,
+      business_type: selectedKind === 'business' ? manualBusinessType.trim().toLowerCase() : '',
+      language_mix: selectedLang,
       script: manualScript,
       briefing_topics: parseCsv(manualTopics),
       briefing_time: manualBriefingTime.trim() || null,
@@ -215,22 +224,30 @@ export function OnboardingFlow({
     }
   }
 
+  // Respect user's Step 1 language choice unless voice explicitly extracted a different non-default
+  const effectiveProposalLang: LanguageMix =
+    proposal && proposal.proposed.language_mix !== 'te-en'
+      ? proposal.proposed.language_mix
+      : selectedLang
+
   async function handleConfirmProposal() {
     if (!proposal) return
     setError(null)
     setIsConfirming(true)
     onStopAudio()
     try {
+      const needsKindOverride = Boolean(selectedKind && proposal.proposed.kind !== selectedKind)
+      const needsLangOverride = proposal.proposed.language_mix !== effectiveProposalLang
       const override: ProfileCreateInput | undefined =
-        selectedKind && proposal.proposed.kind !== selectedKind
+        needsKindOverride || needsLangOverride
           ? {
               id: proposal.proposed.id,
               name: proposal.proposed.name,
-              kind: selectedKind,
+              kind: selectedKind ?? proposal.proposed.kind,
               owner_name: proposal.proposed.owner_name,
               business_name: proposal.proposed.business_name,
               business_type: proposal.proposed.business_type,
-              language_mix: proposal.proposed.language_mix,
+              language_mix: effectiveProposalLang,
               script: proposal.proposed.script,
               tts_speaker: proposal.proposed.tts_speaker,
               briefing_topics: proposal.proposed.briefing_topics,
@@ -254,6 +271,13 @@ export function OnboardingFlow({
 
   const visibleError = error ?? recorderError
   const progressPct = Math.min(100, (elapsedMs / (MAX_RECORDING_SECONDS * 1000)) * 100)
+  const orbState: VoiceOrbState = isProposing
+    ? 'processing'
+    : isRecording
+      ? 'listening'
+      : isPlayingAudio
+        ? 'speaking'
+        : 'idle'
 
   return (
     <div className="onboarding-shell">
@@ -272,7 +296,17 @@ export function OnboardingFlow({
         </div>
 
         <div className="onboarding-header-right">
-          <span className="onboarding-step-label">Step {step} of 3</span>
+          {onBackToLanding && step === 1 && (
+            <button
+              type="button"
+              className="subtle-action-button"
+              onClick={onBackToLanding}
+              disabled={isRecording || isProposing || isConfirming}
+            >
+              <ArrowLeft size={14} strokeWidth={2} />
+              <span>Overview</span>
+            </button>
+          )}
           {existingCount > 0 && (
             <button
               type="button"
@@ -289,6 +323,28 @@ export function OnboardingFlow({
           )}
         </div>
       </header>
+
+      {/* Progress Steps Indicator */}
+      <nav className="onboarding-stepper" aria-label="Setup progress">
+        <ol className="stepper-list">
+          {PROGRESS_STEPS.map((s) => {
+            const isDone = s.num < step
+            const isCurrent = s.num === step
+            return (
+              <li
+                key={s.num}
+                className={`stepper-item ${isDone ? 'is-done' : ''} ${isCurrent ? 'is-current' : ''}`}
+                aria-current={isCurrent ? 'step' : undefined}
+              >
+                <span className="stepper-circle" aria-hidden="true">
+                  {isDone ? <Check size={12} strokeWidth={2.8} /> : s.num}
+                </span>
+                <span className="stepper-label">{s.label}</span>
+              </li>
+            )
+          })}
+        </ol>
+      </nav>
 
       <main className="onboarding-main">
         {visibleError && (
@@ -309,9 +365,80 @@ export function OnboardingFlow({
           </div>
         )}
 
+        {/* Step 1: Language Cards Grid */}
         {step === 1 && (
-          <section className="onboarding-stage" aria-label="Choose space type">
+          <section className="onboarding-stage" aria-label="Choose your language">
             <div className="onboarding-copy">
+              <span className="eyebrow-tag">Step 1 of 4 · Language</span>
+              <h2 className="onboarding-heading">Pick your speaking mix</h2>
+              <p className="onboarding-subcopy">
+                Rambl listens in code-mix and replies in the language you choose below.
+              </p>
+            </div>
+
+            <div className="lang-preview-banner" role="status" aria-live="polite">
+              <span className="lang-preview-code">{langOption.code}</span>
+              <p className="lang-preview-greeting">{langOption.greeting}</p>
+            </div>
+
+            <div className="lang-cards-grid" role="radiogroup" aria-label="Language mix">
+              {LANGUAGE_OPTIONS.map((opt) => {
+                const isSelected = selectedLang === opt.value
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    className={`lang-card ${isSelected ? 'is-selected' : ''}`}
+                    onClick={() => setSelectedLang(opt.value)}
+                  >
+                    <span className="lang-card-check" aria-hidden="true">
+                      {isSelected && <Check size={12} strokeWidth={3} />}
+                    </span>
+                    <span className="lang-card-native">{opt.nativeName}</span>
+                    <span className="lang-card-en">{opt.englishName}</span>
+                  </button>
+                )
+              })}
+            </div>
+
+            <div className="onboarding-step-footer">
+              <button
+                type="button"
+                className="briefing-button"
+                onClick={() => {
+                  setError(null)
+                  setStep(2)
+                }}
+              >
+                <span>Continue with {langOption.englishName}</span>
+                <ArrowRight size={15} strokeWidth={2.2} />
+              </button>
+            </div>
+          </section>
+        )}
+
+        {/* Step 2: Selectable Space Cards */}
+        {step === 2 && (
+          <section className="onboarding-stage" aria-label="Choose space type">
+            <div className="onboarding-nav-row">
+              <button
+                type="button"
+                className="subtle-action-button"
+                onClick={() => {
+                  setError(null)
+                  setStep(1)
+                }}
+              >
+                <ArrowLeft size={14} strokeWidth={2} />
+                <span>Language</span>
+              </button>
+              <span className="onboarding-chosen-tag">{langOption.nativeName} · {langOption.englishName}</span>
+            </div>
+
+            <div className="onboarding-copy">
+              <span className="eyebrow-tag">Step 2 of 4 · Space</span>
               <h2 className="onboarding-heading">Who is Rambl for?</h2>
               <p className="onboarding-subcopy">
                 Set up your dedicated space once. Rambl stays focused on it until you deliberately
@@ -320,36 +447,45 @@ export function OnboardingFlow({
             </div>
 
             <div className="onboarding-kind-grid">
-              {KIND_OPTIONS.map((option) => (
-                <button
-                  key={option.kind}
-                  type="button"
-                  className={`onboarding-kind-card ${selectedKind === option.kind ? 'is-selected' : ''}`}
-                  onClick={() => {
-                    setSelectedKind(option.kind)
-                    setError(null)
-                    setShowManualForm(false)
-                    setStep(2)
-                  }}
-                >
-                  <span className="onboarding-kind-icon">
-                    <KindIcon kind={option.kind} />
-                  </span>
-                  <div className="onboarding-kind-text">
-                    <span className="onboarding-kind-title">{option.title}</span>
-                    <span className="onboarding-kind-desc">{option.description}</span>
-                  </div>
-                  <span className="onboarding-kind-cta">
-                    <span>Choose</span>
-                    <ArrowRight size={14} strokeWidth={2} />
-                  </span>
-                </button>
-              ))}
+              {KIND_OPTIONS.map((option) => {
+                const isSelected = selectedKind === option.kind
+                return (
+                  <button
+                    key={option.kind}
+                    type="button"
+                    className={`onboarding-kind-card ${isSelected ? 'is-selected' : ''}`}
+                    onClick={() => {
+                      setSelectedKind(option.kind)
+                      setError(null)
+                      setShowManualForm(false)
+                      setStep(3)
+                    }}
+                  >
+                    <div className="onboarding-kind-top">
+                      <span className="onboarding-kind-icon">
+                        <KindIcon kind={option.kind} />
+                      </span>
+                      <span className="lang-card-check" aria-hidden="true">
+                        {isSelected && <Check size={12} strokeWidth={3} />}
+                      </span>
+                    </div>
+                    <div className="onboarding-kind-text">
+                      <span className="onboarding-kind-title">{option.title}</span>
+                      <span className="onboarding-kind-desc">{option.description}</span>
+                    </div>
+                    <span className="onboarding-kind-cta">
+                      <span>Choose {option.title}</span>
+                      <ArrowRight size={14} strokeWidth={2} />
+                    </span>
+                  </button>
+                )
+              })}
             </div>
           </section>
         )}
 
-        {step === 2 && (
+        {/* Step 3: Tell Rambl (Voice Orb + Text + Manual Fallback) */}
+        {step === 3 && (
           <section className="onboarding-stage" aria-label="Tell Rambl about your space">
             <div className="onboarding-nav-row">
               <button
@@ -359,72 +495,54 @@ export function OnboardingFlow({
                   onStopAudio()
                   setShowManualForm(false)
                   setError(null)
-                  setStep(1)
+                  setStep(2)
                 }}
                 disabled={isRecording || isProposing}
               >
                 <ArrowLeft size={14} strokeWidth={2} />
                 <span>Back</span>
               </button>
-              <span className="onboarding-chosen-tag">{selectedMeta.title} space</span>
+              <span className="onboarding-chosen-tag">
+                {selectedMeta.title} · {langOption.englishName}
+              </span>
             </div>
 
             <div className="onboarding-copy">
+              <span className="eyebrow-tag">Step 3 of 4 · Voice setup</span>
               <h2 className="onboarding-heading">{selectedMeta.promptTitle}</h2>
               <p className="onboarding-subcopy">
-                Speak naturally — mention your name, business or focus, preferred language, and
-                briefing topics.
+                Speak naturally — mention your name, business or focus, and morning briefing topics.
               </p>
             </div>
 
             {!showManualForm ? (
               <div className="onboarding-capture-card">
                 <div className="onboarding-record-center">
-                  <div className="record-stage">
-                    {isRecording && (
-                      <motion.span
-                        className="record-pulse-ring"
-                        aria-hidden="true"
-                        initial={{ scale: 0.96, opacity: 0.45 }}
-                        animate={{ scale: 1.24, opacity: 0 }}
-                        transition={{ duration: 1.5, repeat: Infinity, ease: 'easeOut' }}
-                      />
-                    )}
-                    <motion.button
-                      type="button"
-                      className={`record-button ${isRecording ? 'is-recording' : ''} ${isProposing ? 'is-processing' : ''}`}
-                      onClick={isRecording ? stopRecording : () => void startRecording()}
-                      disabled={isProposing || (!isRecording && !isSupported)}
-                      whileHover={!isProposing ? { scale: 1.03 } : undefined}
-                      whileTap={!isProposing ? { scale: 0.96 } : undefined}
-                      transition={{ type: 'spring', stiffness: 420, damping: 28 }}
-                      aria-label={
-                        isRecording
-                          ? 'Stop recording setup'
-                          : isProposing
-                            ? 'Preparing proposal'
-                            : 'Start voice setup recording'
-                      }
-                    >
-                      {isProposing ? (
-                        <Loader2 className="icon-spin" size={28} strokeWidth={2} />
-                      ) : isRecording ? (
-                        <Square size={22} fill="currentColor" strokeWidth={2} />
-                      ) : (
-                        <Mic size={28} strokeWidth={1.9} />
-                      )}
-                    </motion.button>
-                  </div>
+                  <VoiceOrb
+                    state={orbState}
+                    size="lg"
+                    disabled={isProposing || (!isRecording && !isSupported)}
+                    onClick={isRecording ? stopRecording : () => void startRecording()}
+                    showProcessingStages
+                    stageLabels={['Listening', 'Sorting', 'Preparing']}
+                    ariaLabel={
+                      isRecording
+                        ? 'Stop recording setup'
+                        : isProposing
+                          ? 'Preparing space proposal'
+                          : 'Start voice setup recording'
+                    }
+                  />
 
                   <div className="record-meta">
                     <div className="record-status-line">
                       {isRecording && <span className="rec-tag">REC</span>}
                       <span className="record-status-text">
                         {isRecording
-                          ? 'Listening — tap again to review proposal'
+                          ? 'Listening — tap orb again to review'
                           : isProposing
-                            ? 'Understanding your setup...'
-                            : 'Tap to introduce your space'}
+                            ? 'Sorting your space details...'
+                            : 'Tap the orb to introduce your space'}
                       </span>
                     </div>
 
@@ -552,8 +670,8 @@ export function OnboardingFlow({
                     <span>Language mix</span>
                     <select
                       className="form-control"
-                      value={manualLang}
-                      onChange={(e) => setManualLang(e.target.value as LanguageMix)}
+                      value={selectedLang}
+                      onChange={(e) => setSelectedLang(e.target.value as LanguageMix)}
                     >
                       {LANGUAGE_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -607,7 +725,8 @@ export function OnboardingFlow({
           </section>
         )}
 
-        {step === 3 && proposal && (
+        {/* Step 4: Confirm Proposal */}
+        {step === 4 && proposal && (
           <section className="onboarding-stage" aria-label="Confirm space setup">
             <div className="onboarding-nav-row">
               <button
@@ -615,7 +734,7 @@ export function OnboardingFlow({
                 className="subtle-action-button"
                 onClick={() => {
                   onStopAudio()
-                  setStep(2)
+                  setStep(3)
                 }}
                 disabled={isConfirming}
               >
@@ -626,6 +745,7 @@ export function OnboardingFlow({
             </div>
 
             <div className="onboarding-copy">
+              <span className="eyebrow-tag">Step 4 of 4 · Confirm</span>
               <h2 className="onboarding-heading">Confirm your Rambl space</h2>
               <p className="onboarding-subcopy">
                 Nothing is saved yet. Check the details Rambl heard and confirm to open your
@@ -690,8 +810,7 @@ export function OnboardingFlow({
                 <div>
                   <dt>Language &amp; script</dt>
                   <dd>
-                    {proposal.proposed.language_mix} ({proposal.proposed.script}) ·{' '}
-                    {proposal.proposed.tts_language_code}
+                    {getLanguageOption(effectiveProposalLang).label} ({proposal.proposed.script})
                   </dd>
                 </div>
                 <div>
@@ -700,7 +819,11 @@ export function OnboardingFlow({
                 </div>
                 <div>
                   <dt>Briefing time</dt>
-                  <dd>{proposal.proposed.briefing_time ? `${proposal.proposed.briefing_time} IST` : '—'}</dd>
+                  <dd>
+                    {proposal.proposed.briefing_time
+                      ? `${proposal.proposed.briefing_time} IST`
+                      : '—'}
+                  </dd>
                 </div>
                 {proposal.proposed.proposed_members &&
                   proposal.proposed.proposed_members.length > 0 && (
@@ -732,7 +855,7 @@ export function OnboardingFlow({
                   className="subtle-action-button"
                   onClick={() => {
                     onStopAudio()
-                    setStep(2)
+                    setStep(3)
                   }}
                   disabled={isConfirming}
                 >

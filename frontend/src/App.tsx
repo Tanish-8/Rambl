@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
   Bell,
@@ -6,11 +6,14 @@ import {
   Check,
   Clock,
   Globe,
+  LayoutGrid,
   Loader2,
+  Mic,
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
   Square,
+  Target,
   UserCheck,
   Volume2,
   VolumeX,
@@ -51,16 +54,18 @@ import {
   updateTaskReminder,
   uploadVoiceTasks,
 } from './api'
-import { AdminPanel } from './components/AdminPanel'
 import { BriefingPanel } from './components/BriefingPanel'
 import { CaptureDock } from './components/CaptureDock'
-import { FamilyJoinPage } from './components/FamilyJoinPage'
 import { FamilyMembersBar } from './components/FamilyMembersBar'
 import { GoalsPanel } from './components/GoalsPanel'
 import { GroceryPanel } from './components/GroceryPanel'
 import { KhataPanel } from './components/KhataPanel'
-import { OnboardingFlow } from './components/OnboardingFlow'
 import { TaskBoard } from './components/TaskBoard'
+
+const AdminPanel = lazy(() => import('./components/AdminPanel'))
+const FamilyJoinPage = lazy(() => import('./components/FamilyJoinPage'))
+const LandingPage = lazy(() => import('./components/LandingPage'))
+const OnboardingFlow = lazy(() => import('./components/OnboardingFlow'))
 import { type RecordedClip, useAudioRecorder } from './hooks/useAudioRecorder'
 import { useFamilyNotifications } from './hooks/useFamilyNotifications'
 import { useReminderNotifications } from './hooks/useReminderNotifications'
@@ -75,6 +80,7 @@ import type {
   GoalStatus,
   GroceryItem,
   KhataCaptureProposal,
+  LanguageMix,
   LedgerEntry,
   LedgerKind,
   LedgerSummary,
@@ -214,6 +220,9 @@ export default function App() {
   const [profiles, setProfiles] = useState<Profile[]>([])
   const [activeProfileId, setActiveProfileId] = useState<string | null>(null)
   const [showAdmin, setShowAdmin] = useState(false)
+  const [showOnboarding, setShowOnboarding] = useState(false)
+  const [onboardingInitLang, setOnboardingInitLang] = useState<LanguageMix>('te-en')
+  const [onboardingInitStep, setOnboardingInitStep] = useState<1 | 2>(1)
   const [demoMode, setDemoMode] = useState(false)
   const [spaceReloadToken, setSpaceReloadToken] = useState(0)
 
@@ -1352,11 +1361,22 @@ export default function App() {
   if (joinToken) {
     return (
       <MotionConfig reducedMotion="user">
-        <FamilyJoinPage
-          token={joinToken}
-          onJoined={handleJoinedFamily}
-          onCancelToHome={handleExitJoin}
-        />
+        <Suspense
+          fallback={
+            <div className="boot-shell">
+              <div className="boot-card">
+                <Loader2 className="icon-spin" size={20} strokeWidth={2} />
+                <p className="boot-caption">Loading invite...</p>
+              </div>
+            </div>
+          }
+        >
+          <FamilyJoinPage
+            token={joinToken}
+            onJoined={handleJoinedFamily}
+            onCancelToHome={handleExitJoin}
+          />
+        </Suspense>
       </MotionConfig>
     )
   }
@@ -1417,20 +1437,63 @@ export default function App() {
     )
   }
 
-  // First-run onboarding when no active locked space is set (and Admin is not open)
+  // New visitor (no active locked space) sees Landing first -> Onboarding on Get started / Try voice
   if (!activeProfile && !showAdmin) {
     return (
       <MotionConfig reducedMotion="user">
-        <OnboardingFlow
-          existingCount={profiles.length}
-          isPlayingAudio={activeAudioKind === 'confirmation'}
-          onPlayConfirmationAudio={(b64, mime) => {
-            void playBase64Audio(b64, mime, 'confirmation')
-          }}
-          onStopAudio={stopAudio}
-          onComplete={handleOnboardingComplete}
-          onOpenAdmin={() => setShowAdmin(true)}
-        />
+        <Suspense
+          fallback={
+            <div className="boot-shell">
+              <div className="boot-card">
+                <Loader2 className="icon-spin" size={20} strokeWidth={2} />
+                <p className="boot-caption">Loading Rambl...</p>
+              </div>
+            </div>
+          }
+        >
+          {!showOnboarding ? (
+            <LandingPage
+              existingCount={profiles.length}
+              onGetStarted={(lang) => {
+                if (lang) {
+                  setOnboardingInitLang(lang)
+                  setOnboardingInitStep(2)
+                } else {
+                  setOnboardingInitLang('te-en')
+                  setOnboardingInitStep(1)
+                }
+                setShowOnboarding(true)
+              }}
+              onTryVoice={() => {
+                setOnboardingInitLang('te-en')
+                setOnboardingInitStep(2)
+                setShowOnboarding(true)
+              }}
+              onOpenAdmin={() => setShowAdmin(true)}
+            />
+          ) : (
+            <OnboardingFlow
+              key={`${onboardingInitLang}-${onboardingInitStep}`}
+              existingCount={profiles.length}
+              initialLanguage={onboardingInitLang}
+              initialStep={onboardingInitStep}
+              isPlayingAudio={activeAudioKind === 'confirmation'}
+              onPlayConfirmationAudio={(b64, mime) => {
+                void playBase64Audio(b64, mime, 'confirmation')
+              }}
+              onStopAudio={stopAudio}
+              onComplete={(created) => {
+                setShowOnboarding(false)
+                handleOnboardingComplete(created)
+              }}
+              onOpenAdmin={() => setShowAdmin(true)}
+              onBackToLanding={() => {
+                stopAudio()
+                setShowOnboarding(false)
+              }}
+            />
+          )}
+        </Suspense>
       </MotionConfig>
     )
   }
@@ -1564,22 +1627,30 @@ export default function App() {
 
         <main className="main-content">
           {showAdmin ? (
-            <AdminPanel
-              profiles={profiles}
-              activeProfileId={activeProfileId}
-              currentMemberId={currentMember?.id ?? null}
-              demoMode={demoMode}
-              onProfilesChanged={(nextList) => setProfiles(nextList)}
-              onDemoResetComplete={handleDemoResetComplete}
-              onMakeActive={(id) => lockToProfile(id, null)}
-              onActiveProfileDeleted={handleActiveProfileDeleted}
-              onFamilyMembersChanged={handleFamilyMembersChanged}
-              onSelectDeviceMember={handleSelectDeviceMember}
-              onPlayConfirmationAudio={(b64, mime) => {
-                void playBase64Audio(b64, mime, 'confirmation')
-              }}
-              onClose={() => setShowAdmin(false)}
-            />
+            <Suspense
+              fallback={
+                <div className="admin-card">
+                  <p className="boot-caption">Loading Admin...</p>
+                </div>
+              }
+            >
+              <AdminPanel
+                profiles={profiles}
+                activeProfileId={activeProfileId}
+                currentMemberId={currentMember?.id ?? null}
+                demoMode={demoMode}
+                onProfilesChanged={(nextList) => setProfiles(nextList)}
+                onDemoResetComplete={handleDemoResetComplete}
+                onMakeActive={(id) => lockToProfile(id, null)}
+                onActiveProfileDeleted={handleActiveProfileDeleted}
+                onFamilyMembersChanged={handleFamilyMembersChanged}
+                onSelectDeviceMember={handleSelectDeviceMember}
+                onPlayConfirmationAudio={(b64, mime) => {
+                  void playBase64Audio(b64, mime, 'confirmation')
+                }}
+                onClose={() => setShowAdmin(false)}
+              />
+            </Suspense>
           ) : activeProfile ? (
             <>
               {visibleError && (
@@ -1602,7 +1673,9 @@ export default function App() {
 
               {joinWelcomeToast && (
                 <div className="status-banner" role="status">
-                  <Check size={15} strokeWidth={2.2} />
+                  <span className="toast-check-chip" aria-hidden="true">
+                    <Check size={12} strokeWidth={2.8} />
+                  </span>
                   <span style={{ flex: 1 }}>{joinWelcomeToast}</span>
                   <button
                     type="button"
@@ -1617,7 +1690,9 @@ export default function App() {
 
               {khataUndoToast && (
                 <div className="khata-undo-toast" role="status" aria-live="polite">
-                  <Check size={15} strokeWidth={2.2} className="briefing-icon" />
+                  <span className="toast-check-chip" aria-hidden="true">
+                    <Check size={12} strokeWidth={2.8} />
+                  </span>
                   <span className="khata-undo-text">{khataUndoToast.message}</span>
                   <button
                     type="button"
@@ -1905,6 +1980,97 @@ export default function App() {
             </>
           ) : null}
         </main>
+
+        {/* Mobile bottom tab bar with raised center capture orb */}
+        {activeProfile && (
+          <nav className="mobile-bottom-bar" aria-label="Mobile navigation">
+            <button
+              type="button"
+              className={`mobile-tab-btn ${!showAdmin ? 'is-active' : ''}`}
+              onClick={() => {
+                if (showAdmin) setShowAdmin(false)
+                window.scrollTo({ top: 0, behavior: 'smooth' })
+              }}
+            >
+              <LayoutGrid size={19} strokeWidth={1.9} />
+              <span>Board</span>
+            </button>
+
+            <button
+              type="button"
+              className={`mobile-center-mic ${isRecording ? 'is-recording' : ''} ${isProcessing ? 'is-processing' : ''}`}
+              disabled={isProcessing || (!isRecording && !isSupported)}
+              aria-label={
+                isRecording
+                  ? 'Stop recording and sort'
+                  : isProcessing
+                    ? 'Sorting your voice note'
+                    : 'Tap to rambl'
+              }
+              onClick={() => {
+                if (showAdmin) {
+                  setShowAdmin(false)
+                  window.setTimeout(() => {
+                    document
+                      .getElementById('capture-dock')
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+                  }, 80)
+                  stopAudio()
+                  setErrorMessage(null)
+                  void startRecording()
+                  return
+                }
+                if (isRecording) {
+                  stopRecording()
+                } else {
+                  document
+                    .getElementById('capture-dock')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+                  stopAudio()
+                  setErrorMessage(null)
+                  void startRecording()
+                }
+              }}
+            >
+              {isProcessing ? (
+                <Loader2 className="icon-spin" size={22} strokeWidth={2.2} />
+              ) : isRecording ? (
+                <Square size={18} fill="currentColor" strokeWidth={2} />
+              ) : (
+                <Mic size={22} strokeWidth={2} />
+              )}
+            </button>
+
+            <button
+              type="button"
+              className="mobile-tab-btn"
+              onClick={() => {
+                if (showAdmin) setShowAdmin(false)
+                window.setTimeout(() => {
+                  document
+                    .getElementById('goals-section')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                }, 40)
+              }}
+            >
+              <Target size={19} strokeWidth={1.9} />
+              <span>Goals</span>
+            </button>
+
+            <button
+              type="button"
+              className={`mobile-tab-btn ${showAdmin ? 'is-active' : ''}`}
+              onClick={() => {
+                stopAudio()
+                setShowAdmin((prev) => !prev)
+              }}
+              disabled={isRecording}
+            >
+              <SlidersHorizontal size={19} strokeWidth={1.9} />
+              <span>Admin</span>
+            </button>
+          </nav>
+        )}
       </div>
     </MotionConfig>
   )

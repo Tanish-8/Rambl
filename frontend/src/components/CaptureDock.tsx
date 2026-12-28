@@ -7,10 +7,8 @@ import {
   Edit3,
   FileUp,
   Loader2,
-  Mic,
   Play,
   ReceiptText,
-  Square,
   Users,
   Volume2,
   Waves,
@@ -30,6 +28,7 @@ import type {
   WhenBucket,
 } from '../types'
 import { FAMILY_ROLE_LABELS } from '../utils/family'
+import { VoiceOrb, type VoiceOrbState } from './VoiceOrb'
 
 const MAX_DOC_BYTES = 5 * 1024 * 1024
 
@@ -540,6 +539,13 @@ export function CaptureDock({
 
   const canScanDocuments = profileKind === 'business' || profileKind === 'family'
   const progressPct = Math.min(100, (elapsedMs / (MAX_RECORDING_SECONDS * 1000)) * 100)
+  const orbState: VoiceOrbState = isProcessing
+    ? 'processing'
+    : isRecording
+      ? 'listening'
+      : isPlayingConfirmation
+        ? 'speaking'
+        : 'idle'
 
   const placeholder =
     profileKind === 'business'
@@ -626,56 +632,37 @@ export function CaptureDock({
   }
 
   return (
-    <section className="capture-dock" aria-label="Voice and text task capture">
+    <section id="capture-dock" className="capture-dock" aria-label="Voice and text task capture">
       <div className="capture-primary">
-        <div className="record-stage">
-          {isRecording && (
-            <motion.span
-              className="record-pulse-ring"
-              aria-hidden="true"
-              initial={{ scale: 0.96, opacity: 0.45 }}
-              animate={{ scale: 1.24, opacity: 0 }}
-              transition={{ duration: 1.5, repeat: Infinity, ease: 'easeOut' }}
-            />
-          )}
-
-          <motion.button
-            type="button"
-            className={`record-button ${isRecording ? 'is-recording' : ''} ${isProcessing ? 'is-processing' : ''}`}
-            onClick={isRecording ? onStopRecording : onStartRecording}
-            disabled={isProcessing || (!isRecording && !isSupported)}
-            whileHover={!isProcessing ? { scale: 1.03 } : undefined}
-            whileTap={!isProcessing ? { scale: 0.96 } : undefined}
-            transition={{ type: 'spring', stiffness: 420, damping: 28 }}
-            aria-label={
-              isRecording
-                ? 'Stop recording and sort tasks'
-                : isProcessing
-                  ? 'Sorting your voice note'
-                  : 'Start voice recording'
-            }
-          >
-            {isProcessing ? (
-              <Loader2 className="icon-spin" size={28} strokeWidth={2} />
-            ) : isRecording ? (
-              <Square size={22} fill="currentColor" strokeWidth={2} />
-            ) : (
-              <Mic size={28} strokeWidth={1.9} />
-            )}
-          </motion.button>
-        </div>
+        <VoiceOrb
+          state={orbState}
+          size="md"
+          disabled={isProcessing || (!isRecording && !isSupported)}
+          onClick={isRecording ? onStopRecording : onStartRecording}
+          showProcessingStages
+          stageLabels={['Listening', 'Sorting', 'Saving']}
+          ariaLabel={
+            isRecording
+              ? 'Stop recording and sort tasks'
+              : isProcessing
+                ? 'Sorting your voice note'
+                : 'Start voice recording'
+          }
+        />
 
         <div className="record-meta">
           <div className="record-status-line">
             {isRecording && <span className="rec-tag">REC</span>}
             <span className="record-status-text">
               {isRecording
-                ? 'Listening — tap again to sort'
+                ? 'Listening — tap orb to sort'
                 : isProcessing
-                  ? 'Transcribing and sorting your rambl...'
-                  : profileKind === 'business'
-                    ? 'Tap to speak tasks or khata entries in your mix'
-                    : 'Tap to speak — Telugu, Hindi, or English mix'}
+                  ? 'Sorting your rambl...'
+                  : isPlayingConfirmation
+                    ? 'Speaking your confirmation...'
+                    : profileKind === 'business'
+                      ? 'Tap the orb to speak tasks or khata entries'
+                      : 'Tap the orb to speak in your language mix'}
             </span>
           </div>
 
@@ -740,7 +727,9 @@ export function CaptureDock({
 
       {docSavedNote && (
         <div className="doc-saved-note" role="status">
-          <Check size={14} strokeWidth={2.4} />
+          <span className="toast-check-chip" aria-hidden="true">
+            <Check size={12} strokeWidth={2.8} />
+          </span>
           <span>{docSavedNote}</span>
           <button
             type="button"

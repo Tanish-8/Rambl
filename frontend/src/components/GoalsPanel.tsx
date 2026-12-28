@@ -29,7 +29,7 @@ export function GoalsPanel({
   const activeCount = goals.filter((g) => g.status === 'active').length
 
   return (
-    <section className="goals-panel" aria-label="Long-term goals">
+    <section id="goals-section" className="goals-panel" aria-label="Long-term goals">
       <div className="goals-header">
         <div className="goals-title-row">
           <Target size={16} strokeWidth={2} className="briefing-icon" />

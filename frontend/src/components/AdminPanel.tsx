@@ -58,7 +58,7 @@ function parseCsv(raw: string): string[] {
     .filter(Boolean)
 }
 
-export function AdminPanel({
+export default function AdminPanel({
   profiles,
   activeProfileId,
   currentMemberId,

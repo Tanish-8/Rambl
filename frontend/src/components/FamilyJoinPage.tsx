@@ -14,7 +14,7 @@ interface FamilyJoinPageProps {
   onCancelToHome: () => void
 }
 
-export function FamilyJoinPage({ token, onJoined, onCancelToHome }: FamilyJoinPageProps) {
+export default function FamilyJoinPage({ token, onJoined, onCancelToHome }: FamilyJoinPageProps) {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [inviteInfo, setInviteInfo] = useState<FamilyInviteLookupResponse | null>(null)
@@ -131,8 +131,8 @@ export function FamilyJoinPage({ token, onJoined, onCancelToHome }: FamilyJoinPa
         ) : (
           <section className="onboarding-stage" aria-label="Join family space">
             <div className="onboarding-copy">
-              <span className="onboarding-chosen-tag">
-                <Users size={13} strokeWidth={2} /> Family invite
+              <span className="eyebrow-tag">
+                <Users size={12} strokeWidth={2.2} /> Family invite
               </span>
               <h2 className="onboarding-heading">Join {inviteInfo.family_name}</h2>
               <p className="onboarding-subcopy">
