@@ -60,7 +60,7 @@ const HOW_IT_WORKS = [
   {
     num: '01',
     title: 'Tell Rambl',
-    body: 'Tap the record disc and speak naturally for up to 25 seconds across 11 Indian languages, type a quick note, or drop a bill photo.',
+    body: 'Tap the record disc and speak naturally across 11 Indian languages, type a quick note, or drop a bill photo.',
     icon: Mic,
     chip: 'is-blue' as const,
   },

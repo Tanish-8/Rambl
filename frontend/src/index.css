@@ -2022,26 +2022,41 @@ select.form-control {
   color: var(--accent);
 }
 
-.timer-cap {
-  font-family: var(--font-mono);
-  font-size: 0.8rem;
-  color: var(--ink-muted);
-}
-
-.timer-track {
+.recording-indicator {
   flex: 1;
   max-width: 240px;
   height: 4px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--surface-subtle);
   overflow: hidden;
+  position: relative;
 }
 
-.timer-fill {
+.recording-indicator-bar {
+  display: block;
+  width: 100%;
   height: 100%;
-  background: var(--accent);
-  border-radius: 999px;
-  transition: width 100ms linear;
+  border-radius: var(--radius-pill);
+  background: var(--accent-blue);
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.recording-indicator.is-active .recording-indicator-bar {
+  opacity: 0.9;
+  animation: recording-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes recording-pulse {
+  0%,
+  100% {
+    opacity: 0.3;
+    transform: scaleX(0.35);
+  }
+  50% {
+    opacity: 1;
+    transform: scaleX(1);
+  }
 }
 
 /* Text fallback */
@@ -6319,11 +6334,12 @@ select.form-control {
 @media (prefers-reduced-motion: reduce) {
   .icon-spin,
   .task-skeleton,
-  .briefing-skeleton {
+  .briefing-skeleton,
+  .recording-indicator.is-active .recording-indicator-bar {
     animation: none;
   }
 
-  .timer-fill,
+  .recording-indicator-bar,
   .voice-orb-button,
   .voice-orb-halo,
   .briefing-play-circle,

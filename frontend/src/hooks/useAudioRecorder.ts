@@ -2,13 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   checkRecorderSupport,
   createAudioRecorderController,
+  formatRecordingElapsed,
   getDefaultBrowserRecorderEnv,
-  MAX_RECORDING_SECONDS,
   type AudioRecorderController,
   type RecordedClip,
 } from '../utils/audioRecorderCore'
 
-export { MAX_RECORDING_SECONDS, type RecordedClip }
+export { formatRecordingElapsed, type RecordedClip }
 
 interface UseAudioRecorderResult {
   isStarting: boolean

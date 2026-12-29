@@ -19,7 +19,11 @@ import {
   proposeProfileSetupText,
   proposeProfileSetupVoice,
 } from '../api'
-import { MAX_RECORDING_SECONDS, type RecordedClip, useAudioRecorder } from '../hooks/useAudioRecorder'
+import {
+  formatRecordingElapsed,
+  type RecordedClip,
+  useAudioRecorder,
+} from '../hooks/useAudioRecorder'
 import type {
   LanguageMix,
   Profile,
@@ -85,13 +89,6 @@ function KindIcon({ kind }: { kind: ProfileKind }) {
   if (kind === 'business') return <Store size={22} strokeWidth={1.9} />
   if (kind === 'student') return <GraduationCap size={22} strokeWidth={1.9} />
   return <Home size={22} strokeWidth={1.9} />
-}
-
-function formatTimer(ms: number): string {
-  const totalSeconds = Math.floor(ms / 1000)
-  const mins = Math.floor(totalSeconds / 60)
-  const secs = totalSeconds % 60
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
 }
 
 function parseCsv(raw: string): string[] {
@@ -271,7 +268,6 @@ export default function OnboardingFlow({
   }
 
   const visibleError = error ?? recorderError
-  const progressPct = Math.min(100, (elapsedMs / (MAX_RECORDING_SECONDS * 1000)) * 100)
   const orbState: VoiceOrbState = isProposing
     ? 'processing'
     : isRecording
@@ -557,13 +553,13 @@ export default function OnboardingFlow({
 
                     <div className="timer-row" aria-live="polite">
                       <span className={`timer-digits ${isRecording ? 'active' : ''}`}>
-                        {formatTimer(elapsedMs)}
+                        {formatRecordingElapsed(elapsedMs)}
                       </span>
-                      <span className="timer-cap">
-                        / 00:{String(MAX_RECORDING_SECONDS).padStart(2, '0')}
-                      </span>
-                      <div className="timer-track" aria-hidden="true">
-                        <div className="timer-fill" style={{ width: `${progressPct}%` }} />
+                      <div
+                        className={`recording-indicator ${isRecording ? 'is-active' : ''}`}
+                        aria-hidden="true"
+                      >
+                        <span className="recording-indicator-bar" />
                       </div>
                     </div>
                   </div>

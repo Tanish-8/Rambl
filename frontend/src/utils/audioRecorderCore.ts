@@ -1,6 +1,12 @@
-export const MAX_RECORDING_SECONDS = 25
 export const TIMESLICE_MS = 250
 export const TIMER_TICK_MS = 100
+
+export function formatRecordingElapsed(ms: number): string {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000))
+  const mins = Math.floor(totalSeconds / 60)
+  const secs = totalSeconds % 60
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+}
 
 export interface RecordedClip {
   blob: Blob
@@ -63,8 +69,6 @@ export interface RecorderEnv {
   MediaRecorder?: MediaRecorderConstructorLike
   setInterval: (fn: () => void, ms: number) => ReturnType<typeof setInterval>
   clearInterval: (id: ReturnType<typeof setInterval>) => void
-  setTimeout: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>
-  clearTimeout: (id: ReturnType<typeof setTimeout>) => void
   now: () => number
 }
 
@@ -111,8 +115,6 @@ export function getDefaultBrowserRecorderEnv(): RecorderEnv {
     MediaRecorder: mediaRecorderCtor,
     setInterval: (fn, ms) => globalThis.setInterval(fn, ms),
     clearInterval: (id) => globalThis.clearInterval(id),
-    setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
-    clearTimeout: (id) => globalThis.clearTimeout(id),
     now: () => Date.now(),
   }
 }
@@ -251,7 +253,6 @@ export function createAudioRecorderController(
   let firstChunkMime = ''
   let startedAt = 0
   let timerIntervalId: ReturnType<typeof setInterval> | null = null
-  let autoStopTimeoutId: ReturnType<typeof setTimeout> | null = null
 
   function emitState(isStarting: boolean, isRecording: boolean, elapsedMs: number) {
     if (disposed) return
@@ -267,10 +268,6 @@ export function createAudioRecorderController(
     if (timerIntervalId !== null) {
       env.clearInterval(timerIntervalId)
       timerIntervalId = null
-    }
-    if (autoStopTimeoutId !== null) {
-      env.clearTimeout(autoStopTimeoutId)
-      autoStopTimeoutId = null
     }
   }
 
@@ -481,16 +478,9 @@ export function createAudioRecorderController(
 
     timerIntervalId = env.setInterval(() => {
       if (phase !== 'recording') return
-      const nextElapsed = Math.min(
-        MAX_RECORDING_SECONDS * 1000,
-        Math.max(0, env.now() - startedAt),
-      )
+      const nextElapsed = Math.max(0, env.now() - startedAt)
       emitState(false, true, nextElapsed)
     }, TIMER_TICK_MS)
-
-    autoStopTimeoutId = env.setTimeout(() => {
-      stop()
-    }, MAX_RECORDING_SECONDS * 1000)
   }
 
   function stop(): void {

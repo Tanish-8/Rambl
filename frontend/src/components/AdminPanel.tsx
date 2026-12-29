@@ -23,7 +23,11 @@ import {
   resetDemoData,
   updateProfile,
 } from '../api'
-import { type RecordedClip, useAudioRecorder } from '../hooks/useAudioRecorder'
+import {
+  formatRecordingElapsed,
+  type RecordedClip,
+  useAudioRecorder,
+} from '../hooks/useAudioRecorder'
 import type {
   FamilyMember,
   LanguageMix,
@@ -451,7 +455,7 @@ export default function AdminPanel({
                 : isStarting
                   ? 'Starting microphone...'
                   : isRecording
-                    ? `Listening (${Math.floor(elapsedMs / 1000)}s) — Tap to stop`
+                    ? `Listening (${formatRecordingElapsed(elapsedMs)}) — Tap to stop`
                     : 'Speak setup instruction'}
             </span>
           </button>

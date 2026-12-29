@@ -3,6 +3,7 @@ import test from 'node:test'
 import {
   createAudioRecorderController,
   describeRecorderError,
+  formatRecordingElapsed,
   pickBestAudioFormat,
   type MediaRecorderConstructorLike,
   type MediaRecorderLike,
@@ -19,7 +20,6 @@ class FakeClock {
   currentMs = 1_000
   private nextId = 1
   private intervals = new Map<number, { fn: () => void; ms: number; nextAt: number }>()
-  private timeouts = new Map<number, { fn: () => void; at: number }>()
 
   now = () => this.currentMs
 
@@ -33,16 +33,6 @@ class FakeClock {
     this.intervals.delete(id as unknown as number)
   }
 
-  setTimeout = (fn: () => void, ms: number): ReturnType<typeof setTimeout> => {
-    const id = this.nextId++
-    this.timeouts.set(id, { fn, at: this.currentMs + ms })
-    return id as unknown as ReturnType<typeof setTimeout>
-  }
-
-  clearTimeout = (id: ReturnType<typeof setTimeout>) => {
-    this.timeouts.delete(id as unknown as number)
-  }
-
   advance(ms: number) {
     const target = this.currentMs + ms
     while (this.currentMs < target) {
@@ -50,17 +40,8 @@ class FakeClock {
       for (const item of this.intervals.values()) {
         if (item.nextAt < nextStep) nextStep = item.nextAt
       }
-      for (const item of this.timeouts.values()) {
-        if (item.at < nextStep) nextStep = item.at
-      }
       this.currentMs = nextStep
 
-      for (const [id, item] of [...this.timeouts.entries()]) {
-        if (item.at <= this.currentMs) {
-          this.timeouts.delete(id)
-          item.fn()
-        }
-      }
       for (const item of [...this.intervals.values()]) {
         if (item.nextAt <= this.currentMs) {
           item.nextAt += item.ms
@@ -173,8 +154,6 @@ function makeBaseEnv(
     isSecureContext: true,
     setInterval: clock.setInterval,
     clearInterval: clock.clearInterval,
-    setTimeout: clock.setTimeout,
-    clearTimeout: clock.clearTimeout,
     now: clock.now,
     ...overrides,
   }
@@ -457,4 +436,59 @@ test('ended stream track rejected immediately and re-entrant start ignored while
 
   // Sanity check error descriptor helper
   assert.match(describeRecorderError({ name: 'TrackStartError' }), /busy or unavailable/i)
+})
+
+test('recording continues past 25s with no auto-stop and ends only on manual stop', async () => {
+  const clock = new FakeClock()
+  const track = new FakeTrack('live')
+  const stream = new FakeStream([track])
+  const { Ctor, instances } = makeFakeMediaRecorderClass({
+    supportedMimes: new Set(['audio/webm;codecs=opus']),
+  })
+
+  const states: RecorderStateSnapshot[] = []
+  const errors: Array<string | null> = []
+  const clips: RecordedClip[] = []
+
+  const controller = createAudioRecorderController(
+    makeBaseEnv(clock, {
+      getUserMedia: async () => stream,
+      MediaRecorder: Ctor,
+    }),
+    {
+      onStateChange: (s) => states.push(s),
+      onError: (e) => errors.push(e),
+      onClipReady: (c) => clips.push(c),
+    },
+  )
+
+  await controller.start()
+  const rec = instances[0]!
+  rec.ondataavailable?.({ data: new Blob(['long-speech'], { type: 'audio/webm;codecs=opus' }) })
+
+  // Advance well past 25s -> must STILL be recording with no auto-stop
+  clock.advance(26_000)
+  assert.equal(rec.state, 'recording')
+  assert.equal(states.at(-1)?.isRecording, true)
+  assert.equal(states.at(-1)?.elapsedMs, 26_000)
+  assert.equal(formatRecordingElapsed(states.at(-1)!.elapsedMs), '00:26')
+  assert.equal(clips.length, 0)
+  assert.equal(track.stopCount, 0)
+
+  // Advance past 1 minute (65.4s) -> elapsed keeps counting up in mm:ss
+  clock.advance(39_400)
+  assert.equal(rec.state, 'recording')
+  assert.equal(states.at(-1)?.isRecording, true)
+  assert.equal(states.at(-1)?.elapsedMs, 65_400)
+  assert.equal(formatRecordingElapsed(states.at(-1)!.elapsedMs), '01:05')
+  assert.equal(clips.length, 0)
+
+  // Only manual stop finishes the recording and cleans up tracks
+  controller.stop()
+  assert.equal(rec.state, 'inactive')
+  assert.equal(clips.length, 1)
+  assert.equal(clips[0]?.durationMs, 65_400)
+  assert.equal(track.stopCount, 1)
+  assert.equal(states.at(-1)?.isRecording, false)
+  assert.deepEqual(errors, [null])
 })

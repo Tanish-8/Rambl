@@ -16,7 +16,7 @@ Rambl is a voice-first daily agent for **Business, Student, and Family** spaces 
 
 ## 6 Sarvam AI Products Integrated
 
-1. **Saaras Speech-to-Text (`saaras:v4`, `codemix`):** Transcribes up to 25s of natural Indian code-mixed speech while keeping English words in English and Indian languages natural.
+1. **Saaras Speech-to-Text (`saaras:v4`, `codemix`):** Transcribes natural Indian code-mixed speech while keeping English words in English and Indian languages natural.
 2. **Sarvam Chat (`sarvam-105b-conversations`):** Extracts structured tasks, IST reminders/recurrence, khata entries, family errands/groceries, long-term goals, space setup proposals, and deterministic-guarded morning briefings & digests.
 3. **Sarvam Bulbul Text-to-Speech (env-configured model with `bulbul:v4-flash` fallback):** Speaks confirmations, digests, and chunked (<=350 chars, cached) morning briefings in each space's configured language.
 4. **Sarvam Mayura Translate (`mayura:v1`):** On-card display translation for briefing cards and task cards with SQLite caching.

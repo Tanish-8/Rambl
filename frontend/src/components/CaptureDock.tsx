@@ -24,7 +24,7 @@ import {
 } from 'lucide-react'
 import { motion } from 'motion/react'
 import { ApiRequestError, confirmDocumentExtract, uploadDocumentExtract } from '../api'
-import { MAX_RECORDING_SECONDS } from '../hooks/useAudioRecorder'
+import { formatRecordingElapsed } from '../hooks/useAudioRecorder'
 import type {
   DocumentConfirmResponse,
   DocumentProposalResponse,
@@ -501,13 +501,6 @@ interface CaptureDockProps {
   onCancelKhataProposal?: (proposalId: string) => Promise<void>
 }
 
-function formatTimer(ms: number): string {
-  const totalSeconds = Math.floor(ms / 1000)
-  const mins = Math.floor(totalSeconds / 60)
-  const secs = totalSeconds % 60
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
-}
-
 export function CaptureDock({
   profileId,
   profileKind,
@@ -548,7 +541,6 @@ export function CaptureDock({
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   const canScanDocuments = profileKind === 'business' || profileKind === 'family'
-  const progressPct = Math.min(100, (elapsedMs / (MAX_RECORDING_SECONDS * 1000)) * 100)
   const orbState: VoiceOrbState = isProcessing
     ? 'processing'
     : isRecording
@@ -763,11 +755,13 @@ export function CaptureDock({
 
             <div className="timer-row" aria-live="polite">
               <span className={`timer-digits ${isRecording ? 'active' : ''}`}>
-                {formatTimer(elapsedMs)}
+                {formatRecordingElapsed(elapsedMs)}
               </span>
-              <span className="timer-cap">/ 00:{String(MAX_RECORDING_SECONDS).padStart(2, '0')}</span>
-              <div className="timer-track" aria-hidden="true">
-                <div className="timer-fill" style={{ width: `${progressPct}%` }} />
+              <div
+                className={`recording-indicator ${isRecording ? 'is-active' : ''}`}
+                aria-hidden="true"
+              >
+                <span className="recording-indicator-bar" />
               </div>
             </div>
           </div>

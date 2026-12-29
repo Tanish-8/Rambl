@@ -29,8 +29,8 @@ const EXPANDED_STEPS = [
   {
     num: '01',
     title: 'Tell Rambl — voice, text, or bill photo',
-    body: 'Tap the voice orb and speak up to 25 seconds in everyday code-mix (Saaras v4 transcribes Telugu, Hindi, Tamil, English, and more without forcing pure script). Typing works anytime, and Business or Family spaces can upload a bill, receipt, or notice image/PDF (up to 5 MB) via Document AI.',
-    chips: ['25s voice orb', 'Text fallback', 'Bill / PDF scan'],
+    body: 'Tap the voice orb and speak naturally in everyday code-mix (Saaras v4 transcribes Telugu, Hindi, Tamil, English, and more without forcing pure script). Typing works anytime, and Business or Family spaces can upload a bill, receipt, or notice image/PDF (up to 5 MB) via Document AI.',
+    chips: ['Voice orb', 'Text fallback', 'Bill / PDF scan'],
     icon: Mic,
     tone: 'is-violet' as const,
   },
