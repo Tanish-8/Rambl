@@ -477,10 +477,10 @@ interface CaptureDockProps {
   isConfirmingFamilyProposal?: boolean
   pendingKhataProposal?: KhataCaptureProposal | null
   isConfirmingKhataProposal?: boolean
+  isStarting?: boolean
   isRecording: boolean
   isProcessing: boolean
   elapsedMs: number
-  isSupported: boolean
   lastCapture: LastCapture | null
   isPlayingConfirmation: boolean
   autoplayBlocked: boolean
@@ -517,10 +517,10 @@ export function CaptureDock({
   isConfirmingFamilyProposal = false,
   pendingKhataProposal = null,
   isConfirmingKhataProposal = false,
+  isStarting = false,
   isRecording,
   isProcessing,
   elapsedMs,
-  isSupported,
   lastCapture,
   isPlayingConfirmation,
   autoplayBlocked,
@@ -723,21 +723,23 @@ export function CaptureDock({
       )}
 
       {/* Voice Mode Primary Disc */}
-      {(captureMode === 'voice' || isRecording || isProcessing) && (
+      {(captureMode === 'voice' || isStarting || isRecording || isProcessing) && (
         <div className="capture-primary">
           <VoiceOrb
             state={orbState}
             size="md"
-            disabled={isProcessing || (!isRecording && !isSupported)}
+            disabled={isProcessing || isStarting}
             onClick={isRecording ? onStopRecording : onStartRecording}
             showProcessingStages
             stageLabels={['Listening', 'Sorting', 'Saving']}
             ariaLabel={
               isRecording
                 ? 'Stop recording and sort tasks'
-                : isProcessing
-                  ? 'Sorting your voice note'
-                  : 'Start voice recording'
+                : isStarting
+                  ? 'Starting microphone'
+                  : isProcessing
+                    ? 'Sorting your voice note'
+                    : 'Start voice recording'
             }
           />
 
@@ -747,13 +749,15 @@ export function CaptureDock({
               <span className="record-status-text">
                 {isRecording
                   ? 'Listening — tap disc to sort'
-                  : isProcessing
-                    ? 'Sorting your rambl...'
-                    : isPlayingConfirmation
-                      ? 'Speaking your confirmation...'
-                      : profileKind === 'business'
-                        ? 'Tap the disc to speak tasks or khata entries'
-                        : 'Tap the disc to speak in your language mix'}
+                  : isStarting
+                    ? 'Starting microphone...'
+                    : isProcessing
+                      ? 'Sorting your rambl...'
+                      : isPlayingConfirmation
+                        ? 'Speaking your confirmation...'
+                        : profileKind === 'business'
+                          ? 'Tap the disc to speak tasks or khata entries'
+                          : 'Tap the disc to speak in your language mix'}
               </span>
             </div>
 

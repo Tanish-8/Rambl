@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
+from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
@@ -179,7 +180,9 @@ def _normalize_mime_type(raw_content_type: str | None) -> str:
     return raw_content_type.split(";", 1)[0].strip().lower()
 
 
-async def _read_validated_audio(file: UploadFile, max_bytes: int) -> tuple[bytes, str, str]:
+async def _read_validated_audio(
+    file: StarletteUploadFile, max_bytes: int
+) -> tuple[bytes, str, str]:
     base_mime = _normalize_mime_type(file.content_type)
     ext = ALLOWED_AUDIO_MIME_EXTENSIONS.get(base_mime)
     if ext is None:
@@ -474,7 +477,7 @@ def create_app(
 
             upload = form.get("file")
             raw_text = form.get("text")
-            if isinstance(upload, UploadFile):
+            if isinstance(upload, StarletteUploadFile):
                 audio_bytes, safe_filename, base_mime = await _read_validated_audio(
                     upload, app_settings.max_upload_bytes
                 )

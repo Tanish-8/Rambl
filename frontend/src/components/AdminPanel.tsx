@@ -138,12 +138,13 @@ export default function AdminPanel({
   }
 
   const {
+    isStarting,
     isRecording,
-    isSupported,
     elapsedMs,
     recorderError,
     startRecording,
     stopRecording,
+    clearRecorderError,
   } = useAudioRecorder((clip) => {
     void handleSetupVoiceReady(clip)
   })
@@ -369,7 +370,10 @@ export default function AdminPanel({
           <button
             type="button"
             className="banner-dismiss"
-            onClick={() => setAdminError(null)}
+            onClick={() => {
+              setAdminError(null)
+              clearRecorderError()
+            }}
             aria-label="Dismiss error"
           >
             <X size={14} strokeWidth={2} />
@@ -416,11 +420,25 @@ export default function AdminPanel({
           <button
             type="button"
             className={`voice-setup-mic ${isRecording ? 'is-recording' : ''}`}
-            onClick={isRecording ? stopRecording : () => void startRecording()}
-            disabled={isProposing || (!isRecording && !isSupported)}
-            aria-label={isRecording ? 'Stop setup recording' : 'Start setup recording'}
+            onClick={
+              isRecording
+                ? stopRecording
+                : () => {
+                    setAdminError(null)
+                    clearRecorderError()
+                    void startRecording()
+                  }
+            }
+            disabled={isProposing || isStarting}
+            aria-label={
+              isRecording
+                ? 'Stop setup recording'
+                : isStarting
+                  ? 'Starting microphone'
+                  : 'Start setup recording'
+            }
           >
-            {isProposing ? (
+            {isProposing || isStarting ? (
               <Loader2 className="icon-spin" size={18} strokeWidth={2} />
             ) : isRecording ? (
               <Square size={15} fill="currentColor" strokeWidth={2} />
@@ -430,9 +448,11 @@ export default function AdminPanel({
             <span>
               {isProposing
                 ? 'Extracting proposal...'
-                : isRecording
-                  ? `Listening (${Math.floor(elapsedMs / 1000)}s) — Tap to stop`
-                  : 'Speak setup instruction'}
+                : isStarting
+                  ? 'Starting microphone...'
+                  : isRecording
+                    ? `Listening (${Math.floor(elapsedMs / 1000)}s) — Tap to stop`
+                    : 'Speak setup instruction'}
             </span>
           </button>
 

@@ -161,8 +161,8 @@ export default function OnboardingFlow({
   }
 
   const {
+    isStarting,
     isRecording,
-    isSupported,
     elapsedMs,
     recorderError,
     startRecording,
@@ -517,16 +517,27 @@ export default function OnboardingFlow({
                   <VoiceOrb
                     state={orbState}
                     size="lg"
-                    disabled={isProposing || (!isRecording && !isSupported)}
-                    onClick={isRecording ? stopRecording : () => void startRecording()}
+                    disabled={isProposing || isStarting}
+                    onClick={
+                      isRecording
+                        ? stopRecording
+                        : () => {
+                            onStopAudio()
+                            setError(null)
+                            clearRecorderError()
+                            void startRecording()
+                          }
+                    }
                     showProcessingStages
                     stageLabels={['Listening', 'Sorting', 'Preparing']}
                     ariaLabel={
                       isRecording
                         ? 'Stop recording setup'
-                        : isProposing
-                          ? 'Preparing space proposal'
-                          : 'Start voice setup recording'
+                        : isStarting
+                          ? 'Starting microphone'
+                          : isProposing
+                            ? 'Preparing space proposal'
+                            : 'Start voice setup recording'
                     }
                   />
 
@@ -536,9 +547,11 @@ export default function OnboardingFlow({
                       <span className="record-status-text">
                         {isRecording
                           ? 'Listening — tap orb again to review'
-                          : isProposing
-                            ? 'Sorting your space details...'
-                            : 'Tap the orb to introduce your space'}
+                          : isStarting
+                            ? 'Starting microphone...'
+                            : isProposing
+                              ? 'Sorting your space details...'
+                              : 'Tap the orb to introduce your space'}
                       </span>
                     </div>
 

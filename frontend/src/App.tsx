@@ -1127,8 +1127,8 @@ export default function App() {
   )
 
   const {
+    isStarting: isStartingRecording,
     isRecording,
-    isSupported,
     elapsedMs,
     recorderError,
     startRecording,
@@ -1794,6 +1794,10 @@ export default function App() {
     currentMember?.name || activeProfile.owner_name.trim() || activeProfile.name
 
   const triggerVoiceCapture = () => {
+    if (isRecording) {
+      stopRecording()
+      return
+    }
     if (effectiveView !== 'home') {
       setShowAdmin(false)
       setWorkspaceView('home')
@@ -1804,21 +1808,15 @@ export default function App() {
           .getElementById('capture-dock')
           ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
       }, 80)
-      stopAudio()
-      setErrorMessage(null)
-      void startRecording()
-      return
-    }
-    if (isRecording) {
-      stopRecording()
     } else {
       document
         .getElementById('capture-dock')
         ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      stopAudio()
-      setErrorMessage(null)
-      void startRecording()
     }
+    stopAudio()
+    setErrorMessage(null)
+    clearRecorderError()
+    void startRecording()
   }
 
   return (
@@ -1830,9 +1828,9 @@ export default function App() {
           activeView={effectiveView}
           activeHomeSection={activeHomeSection}
           updatesBadgeCount={updatesBadgeCount}
+          isStartingRecording={isStartingRecording}
           isRecording={isRecording}
           isProcessing={isProcessing}
-          isVoiceSupported={isSupported}
           onSelectHomeSection={navigateHomeSection}
           onSelectView={(view) => openWorkspaceView(view)}
           onOpenLanguageSettings={() => openWorkspaceView('settings', 'language')}
@@ -2291,10 +2289,10 @@ export default function App() {
                 isConfirmingFamilyProposal={isConfirmingFamilyProposal}
                 pendingKhataProposal={isBusinessSpace ? pendingKhataProposal : null}
                 isConfirmingKhataProposal={isConfirmingKhataProposal}
+                isStarting={isStartingRecording}
                 isRecording={isRecording}
                 isProcessing={isProcessing}
                 elapsedMs={elapsedMs}
-                isSupported={isSupported}
                 lastCapture={
                   lastCapture
                     ? {
@@ -2315,6 +2313,7 @@ export default function App() {
                 onStartRecording={() => {
                   stopAudio()
                   setErrorMessage(null)
+                  clearRecorderError()
                   void startRecording()
                 }}
                 onStopRecording={stopRecording}
@@ -2421,13 +2420,15 @@ export default function App() {
           <button
             type="button"
             className={`mobile-center-mic ${isRecording ? 'is-recording' : ''} ${isProcessing ? 'is-processing' : ''}`}
-            disabled={isProcessing || (!isRecording && !isSupported)}
+            disabled={isProcessing || isStartingRecording}
             aria-label={
               isRecording
                 ? 'Stop recording and sort'
-                : isProcessing
-                  ? 'Sorting your voice note'
-                  : 'Tap to rambl'
+                : isStartingRecording
+                  ? 'Starting microphone'
+                  : isProcessing
+                    ? 'Sorting your voice note'
+                    : 'Tap to rambl'
             }
             onClick={triggerVoiceCapture}
           >

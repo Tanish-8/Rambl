@@ -35,9 +35,9 @@ interface WorkspaceSidebarProps {
   activeView: WorkspaceView
   activeHomeSection: HomeSectionKey
   updatesBadgeCount: number
+  isStartingRecording: boolean
   isRecording: boolean
   isProcessing: boolean
-  isVoiceSupported: boolean
   onSelectHomeSection: (section: HomeSectionKey) => void
   onSelectView: (view: Exclude<WorkspaceView, 'home' | 'privacy'>) => void
   onOpenLanguageSettings: () => void
@@ -53,9 +53,9 @@ export function WorkspaceSidebar({
   activeView,
   activeHomeSection,
   updatesBadgeCount,
+  isStartingRecording,
   isRecording,
   isProcessing,
-  isVoiceSupported,
   onSelectHomeSection,
   onSelectView,
   onOpenLanguageSettings,
@@ -201,14 +201,16 @@ export function WorkspaceSidebar({
             type="button"
             className={`sidebar-quick-btn ${isRecording ? 'is-recording' : ''}`}
             onClick={onQuickVoiceAssistant}
-            disabled={isProcessing || (!isRecording && !isVoiceSupported)}
+            disabled={isProcessing || isStartingRecording}
           >
             {isRecording ? (
               <Square size={13} fill="currentColor" strokeWidth={2} />
             ) : (
               <Mic size={15} strokeWidth={2} />
             )}
-            <span>{isRecording ? 'Stop voice' : 'Voice assistant'}</span>
+            <span>
+              {isRecording ? 'Stop voice' : isStartingRecording ? 'Starting mic...' : 'Voice assistant'}
+            </span>
           </button>
 
           {canScanBills && (
