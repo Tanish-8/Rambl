@@ -29,6 +29,7 @@ import type {
   ScriptMode,
 } from '../types'
 import { getLanguageOption, LANGUAGE_OPTIONS } from '../utils/languages'
+import { RamblLogo } from './RamblLogo'
 import { VoiceOrb, type VoiceOrbState } from './VoiceOrb'
 
 interface OnboardingFlowProps {
@@ -284,13 +285,8 @@ export default function OnboardingFlow({
       <header className="onboarding-header">
         <div className="brand-block">
           <div className="brand-row">
-            <span className="brand-mark" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-              <span />
-            </span>
-            <h1 className="brand-name">Rambl</h1>
+            <RamblLogo variant="navy" size={26} />
+            <h1 className="brand-name">rambl</h1>
           </div>
           <p className="brand-tagline">Just rambl. We&apos;ll sort it.</p>
         </div>

@@ -18,6 +18,7 @@ import {
 import type { FamilyMember, Profile, ProfileKind } from '../types'
 import { getMemberInitials } from '../utils/family'
 import { getLanguageOption } from '../utils/languages'
+import { RamblLogo } from './RamblLogo'
 
 export type WorkspaceView = 'home' | 'updates' | 'settings' | 'admin' | 'privacy'
 export type HomeSectionKey = 'home' | 'board' | 'goals' | 'space-extra'
@@ -76,13 +77,8 @@ export function WorkspaceSidebar({
       {/* Brand + Tagline */}
       <div className="sidebar-brand">
         <div className="brand-row">
-          <span className="brand-mark" aria-hidden="true">
-            <span />
-            <span />
-            <span />
-            <span />
-          </span>
-          <span className="brand-name">Rambl</span>
+          <RamblLogo variant="navy" size={26} />
+          <span className="brand-name">rambl</span>
         </div>
         <p className="sidebar-tagline">Rambl your words.</p>
       </div>

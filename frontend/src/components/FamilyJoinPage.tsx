@@ -7,6 +7,7 @@ import type {
   FamilyRole,
 } from '../types'
 import { FAMILY_ROLE_LABELS, FAMILY_ROLE_OPTIONS, getMemberInitials } from '../utils/family'
+import { RamblLogo } from './RamblLogo'
 
 interface FamilyJoinPageProps {
   token: string
@@ -92,13 +93,8 @@ export default function FamilyJoinPage({ token, onJoined, onCancelToHome }: Fami
       <header className="onboarding-header">
         <div className="brand-block">
           <div className="brand-row">
-            <span className="brand-mark" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-              <span />
-            </span>
-            <h1 className="brand-name">Rambl</h1>
+            <RamblLogo variant="navy" size={26} />
+            <h1 className="brand-name">rambl</h1>
           </div>
           <p className="brand-tagline">Just rambl. We&apos;ll sort it.</p>
         </div>

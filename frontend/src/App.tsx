@@ -63,6 +63,7 @@ import { FamilyMembersBar } from './components/FamilyMembersBar'
 import { GoalsPanel } from './components/GoalsPanel'
 import { GroceryPanel } from './components/GroceryPanel'
 import { KhataPanel } from './components/KhataPanel'
+import { RamblLogo } from './components/RamblLogo'
 import { TaskBoard } from './components/TaskBoard'
 import {
   type HomeSectionKey,
@@ -1603,13 +1604,8 @@ export default function App() {
         <div className="boot-shell">
           <div className="boot-card">
             <div className="brand-row">
-              <span className="brand-mark" aria-hidden="true">
-                <span />
-                <span />
-                <span />
-                <span />
-              </span>
-              <h1 className="brand-name">Rambl</h1>
+              <RamblLogo variant="navy" size={26} />
+              <h1 className="brand-name">rambl</h1>
             </div>
             <p className="boot-caption">Loading your workspace...</p>
           </div>
@@ -1624,13 +1620,8 @@ export default function App() {
         <div className="boot-shell">
           <div className="boot-card">
             <div className="brand-row">
-              <span className="brand-mark" aria-hidden="true">
-                <span />
-                <span />
-                <span />
-                <span />
-              </span>
-              <h1 className="brand-name">Rambl</h1>
+              <RamblLogo variant="navy" size={26} />
+              <h1 className="brand-name">rambl</h1>
             </div>
             <p className="boot-error-text" role="alert">
               {bootError}
@@ -1760,13 +1751,8 @@ export default function App() {
           <header className="top-bar">
             <div className="identity-strip">
               <div className="brand-row">
-                <span className="brand-mark" aria-hidden="true">
-                  <span />
-                  <span />
-                  <span />
-                  <span />
-                </span>
-                <h1 className="brand-name">Rambl</h1>
+                <RamblLogo variant="navy" size={26} />
+                <h1 className="brand-name">rambl</h1>
               </div>
               <p className="brand-tagline">Just rambl. We&apos;ll sort it.</p>
             </div>
@@ -1860,14 +1846,9 @@ export default function App() {
           {/* Compact mobile/tablet top bar (hidden on desktop >= 1024px where sidebar is shown) */}
           <header className="workspace-mobile-topbar">
             <div className="mobile-brand-group">
-              <span className="brand-mark" aria-hidden="true">
-                <span />
-                <span />
-                <span />
-                <span />
-              </span>
+              <RamblLogo variant="navy" size={24} />
               <div className="mobile-brand-text">
-                <span className="brand-name">Rambl</span>
+                <span className="brand-name">rambl</span>
                 <span className="mobile-space-caption">
                   {activeProfile.name} · {KIND_LABELS[activeProfile.kind]}
                 </span>

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { ArrowRight, ExternalLink, SlidersHorizontal } from 'lucide-react'
 import type { MarketingPage } from '../utils/marketingNav'
 import { PAGE_TO_HASH } from '../utils/marketingNav'
+import { RamblLogo } from './RamblLogo'
 
 const NAV_ITEMS: ReadonlyArray<{ page: Exclude<MarketingPage, 'home'>; label: string }> = [
   { page: 'how-it-works', label: 'How it works' },
@@ -44,13 +45,8 @@ export function MarketingChrome({
               onClick={() => onNavigate('home')}
               aria-label="Rambl overview"
             >
-              <span className="brand-mark" aria-hidden="true">
-                <span />
-                <span />
-                <span />
-                <span />
-              </span>
-              <span className="brand-name">Rambl</span>
+              <RamblLogo variant="navy" size={28} />
+              <span className="brand-name">rambl</span>
             </button>
 
             <nav className="marketing-nav" aria-label="Rambl pages">
@@ -108,13 +104,8 @@ export function MarketingChrome({
                 onClick={() => onNavigate('home')}
                 aria-label="Back to Rambl landing"
               >
-                <span className="brand-mark" aria-hidden="true">
-                  <span />
-                  <span />
-                  <span />
-                  <span />
-                </span>
-                <span className="brand-name">Rambl</span>
+                <RamblLogo variant="navy" size={26} />
+                <span className="brand-name">rambl</span>
               </button>
               <p className="marketing-footer-tagline">Rambl your words. The agent does the work.</p>
               <p className="marketing-footer-note">
