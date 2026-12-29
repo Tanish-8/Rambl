@@ -1604,7 +1604,7 @@ export default function App() {
         <div className="boot-shell">
           <div className="boot-card">
             <div className="brand-row">
-              <RamblLogo variant="navy" size={26} />
+              <RamblLogo variant="navy" size={30} />
               <h1 className="brand-name">rambl</h1>
             </div>
             <p className="boot-caption">Loading your workspace...</p>
@@ -1620,7 +1620,7 @@ export default function App() {
         <div className="boot-shell">
           <div className="boot-card">
             <div className="brand-row">
-              <RamblLogo variant="navy" size={26} />
+              <RamblLogo variant="navy" size={30} />
               <h1 className="brand-name">rambl</h1>
             </div>
             <p className="boot-error-text" role="alert">
@@ -1751,7 +1751,7 @@ export default function App() {
           <header className="top-bar">
             <div className="identity-strip">
               <div className="brand-row">
-                <RamblLogo variant="navy" size={26} />
+                <RamblLogo variant="navy" size={30} />
                 <h1 className="brand-name">rambl</h1>
               </div>
               <p className="brand-tagline">Just rambl. We&apos;ll sort it.</p>
@@ -1846,7 +1846,7 @@ export default function App() {
           {/* Compact mobile/tablet top bar (hidden on desktop >= 1024px where sidebar is shown) */}
           <header className="workspace-mobile-topbar">
             <div className="mobile-brand-group">
-              <RamblLogo variant="navy" size={24} />
+              <RamblLogo variant="navy" size={26} />
               <div className="mobile-brand-text">
                 <span className="brand-name">rambl</span>
                 <span className="mobile-space-caption">

@@ -221,7 +221,7 @@ a:focus-visible {
 
 .brand-tagline {
   margin: 0;
-  padding-left: 46px;
+  padding-left: 52px;
   font-size: 0.88rem;
   color: var(--ink-muted);
 }
@@ -5140,7 +5140,7 @@ select.form-control {
 
 .sidebar-tagline {
   margin: 0;
-  padding-left: 46px;
+  padding-left: 52px;
   font-size: 0.78rem;
   color: var(--ink-muted);
 }

@@ -6,15 +6,15 @@ interface RamblLogoProps {
   className?: string
 }
 
-const SQUIGGLE_CHECK_PATH =
-  'M 4 14 C 6 7 13.5 7 13.5 13 C 13.5 19 7.5 20.5 8 15.5 C 8.5 10.5 16 10.5 18 17.5 C 19.2 21.5 20.6 24.4 22.2 25.2 L 39.5 6.5'
+// Tall open cursive loop on left + bolder check tick on right (matches demo video mark)
+const CURSIVE_LOOP_PATH =
+  'M 29.2 9.8 C 24.6 2.2 12.0 4.2 6.8 15.8 C 2.5 25.2 5.2 34.4 13.8 33.6 C 22.4 32.8 30.2 22.6 28.2 17.2 C 26.4 12.6 20.4 15.0 19.4 23.6 C 18.4 32.6 22.6 39.8 28.0 38.8 C 30.4 38.3 31.8 37.0 32.8 35.8'
 
-const CIRCLE_MARK_PATH =
-  'M 5.8 14.9 C 7.0 10.9 11.3 10.9 11.3 14.3 C 11.3 17.7 7.9 18.6 8.2 15.8 C 8.5 12.9 12.7 12.9 13.8 16.9 C 14.5 19.2 15.4 20.8 16.3 21.3 L 26.2 10.6'
+const BOLD_CHECK_PATH = 'M 33.8 24.2 L 38.4 31.6 Q 45.8 21.8 56.8 11.2'
 
 export function RamblLogo({
   variant = 'navy',
-  size = 28,
+  size = 32,
   className,
 }: RamblLogoProps) {
   const classes = className ? `rambl-logo ${className}` : 'rambl-logo'
@@ -25,24 +25,33 @@ export function RamblLogo({
         className={classes}
         width={size}
         height={size}
-        viewBox="0 0 32 32"
+        viewBox="0 0 64 64"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
         aria-hidden="true"
       >
-        <circle cx="16" cy="16" r="16" fill="var(--ink)" />
-        <path
-          d={CIRCLE_MARK_PATH}
-          stroke="var(--white)"
-          strokeWidth="2.6"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
+        <circle cx="32" cy="32" r="32" fill="var(--ink)" />
+        <g transform="translate(7.4, 14.3) scale(0.80)">
+          <path
+            d={CURSIVE_LOOP_PATH}
+            stroke="var(--white)"
+            strokeWidth="3.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d={BOLD_CHECK_PATH}
+            stroke="var(--white)"
+            strokeWidth="5.0"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </g>
       </svg>
     )
   }
 
-  const width = Math.round(size * 1.375)
+  const width = Math.round((size * 62) / 44)
   const strokeColor = variant === 'white' ? 'var(--white)' : 'var(--ink)'
 
   return (
@@ -50,15 +59,22 @@ export function RamblLogo({
       className={classes}
       width={width}
       height={size}
-      viewBox="0 0 44 32"
+      viewBox="0 0 62 44"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       aria-hidden="true"
     >
       <path
-        d={SQUIGGLE_CHECK_PATH}
+        d={CURSIVE_LOOP_PATH}
         stroke={strokeColor}
-        strokeWidth="3.4"
+        strokeWidth="3.0"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d={BOLD_CHECK_PATH}
+        stroke={strokeColor}
+        strokeWidth="4.6"
         strokeLinecap="round"
         strokeLinejoin="round"
       />

@@ -93,7 +93,7 @@ export default function FamilyJoinPage({ token, onJoined, onCancelToHome }: Fami
       <header className="onboarding-header">
         <div className="brand-block">
           <div className="brand-row">
-            <RamblLogo variant="navy" size={26} />
+            <RamblLogo variant="navy" size={30} />
             <h1 className="brand-name">rambl</h1>
           </div>
           <p className="brand-tagline">Just rambl. We&apos;ll sort it.</p>

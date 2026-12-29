@@ -77,7 +77,7 @@ export function WorkspaceSidebar({
       {/* Brand + Tagline */}
       <div className="sidebar-brand">
         <div className="brand-row">
-          <RamblLogo variant="navy" size={26} />
+          <RamblLogo variant="navy" size={30} />
           <span className="brand-name">rambl</span>
         </div>
         <p className="sidebar-tagline">Rambl your words.</p>

@@ -45,7 +45,7 @@ export function MarketingChrome({
               onClick={() => onNavigate('home')}
               aria-label="Rambl overview"
             >
-              <RamblLogo variant="navy" size={28} />
+              <RamblLogo variant="navy" size={34} />
               <span className="brand-name">rambl</span>
             </button>
 
@@ -104,7 +104,7 @@ export function MarketingChrome({
                 onClick={() => onNavigate('home')}
                 aria-label="Back to Rambl landing"
               >
-                <RamblLogo variant="navy" size={26} />
+                <RamblLogo variant="navy" size={30} />
                 <span className="brand-name">rambl</span>
               </button>
               <p className="marketing-footer-tagline">Rambl your words. The agent does the work.</p>
