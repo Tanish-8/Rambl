@@ -317,15 +317,58 @@ export function BriefingPanel({
           )}
 
           <div className="briefing-script-block">
+            {hasAudio && !briefing.voice_unavailable && (
+              <div className="briefing-audio-strip">
+                <button
+                  type="button"
+                  className="briefing-play-circle"
+                  onClick={onToggleAudio}
+                  aria-label={isPlaying ? 'Stop briefing audio' : 'Play briefing audio'}
+                >
+                  {isPlaying ? (
+                    <Square size={14} fill="currentColor" strokeWidth={1.6} />
+                  ) : (
+                    <Play size={16} fill="currentColor" strokeWidth={1.6} />
+                  )}
+                </button>
+                <div
+                  className={`static-waveform ${isPlaying ? 'is-active' : ''}`}
+                  aria-hidden="true"
+                >
+                  <span />
+                  <span />
+                  <span />
+                  <span />
+                  <span />
+                  <span />
+                  <span />
+                  <span />
+                  <span />
+                  <span />
+                  <span />
+                  <span />
+                </div>
+                <span className="briefing-script-label">
+                  {isPlaying
+                    ? segmentTotal > 1
+                      ? `Playing segment ${segmentIndex + 1} of ${segmentTotal}`
+                      : 'Playing spoken briefing'
+                    : autoplayBlocked
+                      ? 'Tap to play spoken briefing'
+                      : 'Spoken summary ready'}
+                </span>
+              </div>
+            )}
+
             <div className="briefing-script-label">
               {briefing.voice_unavailable ? (
                 <>
-                  <VolumeX size={13} strokeWidth={2} />
+                  <VolumeX size={13} strokeWidth={1.6} />
                   <span>Written briefing (voice unavailable)</span>
                 </>
               ) : (
                 <>
-                  <Volume2 size={13} strokeWidth={2} />
+                  <Volume2 size={13} strokeWidth={1.6} />
                   <span>Spoken summary</span>
                 </>
               )}

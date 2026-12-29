@@ -1,4 +1,10 @@
-import { useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import {
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+  type FormEvent,
+} from 'react'
 import {
   AlertCircle,
   AlertTriangle,
@@ -7,6 +13,8 @@ import {
   Edit3,
   FileUp,
   Loader2,
+  Mic,
+  PenLine,
   Play,
   ReceiptText,
   Users,
@@ -526,6 +534,8 @@ export function CaptureDock({
   onConfirmKhataProposal,
   onCancelKhataProposal,
 }: CaptureDockProps) {
+  const [captureMode, setCaptureMode] = useState<'voice' | 'type' | 'bill'>('voice')
+  const [isDraggingFile, setIsDraggingFile] = useState(false)
   const [noteText, setNoteText] = useState('')
   const [isScanningDoc, setIsScanningDoc] = useState(false)
   const [isConfirmingDoc, setIsConfirmingDoc] = useState(false)
@@ -564,11 +574,7 @@ export function CaptureDock({
     await onSubmitText(trimmed)
   }
 
-  async function handleDocumentFileChange(event: ChangeEvent<HTMLInputElement>) {
-    const picked = event.target.files?.[0]
-    event.target.value = ''
-    if (!picked) return
-
+  async function processDocumentFile(picked: File) {
     setDocError(null)
     setDocSavedNote(null)
 
@@ -593,6 +599,34 @@ export function CaptureDock({
       setDocError(msg)
     } finally {
       setIsScanningDoc(false)
+    }
+  }
+
+  async function handleDocumentFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const picked = event.target.files?.[0]
+    event.target.value = ''
+    if (!picked) return
+    await processDocumentFile(picked)
+  }
+
+  function handleDropzoneDragOver(event: DragEvent<HTMLButtonElement>) {
+    event.preventDefault()
+    if (!isScanningDoc && !isRecording && !isProcessing) {
+      setIsDraggingFile(true)
+    }
+  }
+
+  function handleDropzoneDragLeave() {
+    setIsDraggingFile(false)
+  }
+
+  function handleDropzoneDrop(event: DragEvent<HTMLButtonElement>) {
+    event.preventDefault()
+    setIsDraggingFile(false)
+    if (isScanningDoc || isRecording || isProcessing) return
+    const dropped = event.dataTransfer.files?.[0]
+    if (dropped) {
+      void processDocumentFile(dropped)
     }
   }
 
@@ -633,83 +667,161 @@ export function CaptureDock({
 
   return (
     <section id="capture-dock" className="capture-dock" aria-label="Voice and text task capture">
-      <div className="capture-primary">
-        <VoiceOrb
-          state={orbState}
-          size="md"
-          disabled={isProcessing || (!isRecording && !isSupported)}
-          onClick={isRecording ? onStopRecording : onStartRecording}
-          showProcessingStages
-          stageLabels={['Listening', 'Sorting', 'Saving']}
-          ariaLabel={
-            isRecording
-              ? 'Stop recording and sort tasks'
-              : isProcessing
-                ? 'Sorting your voice note'
-                : 'Start voice recording'
-          }
-        />
-
-        <div className="record-meta">
-          <div className="record-status-line">
-            {isRecording && <span className="rec-tag">REC</span>}
-            <span className="record-status-text">
-              {isRecording
-                ? 'Listening — tap orb to sort'
-                : isProcessing
-                  ? 'Sorting your rambl...'
-                  : isPlayingConfirmation
-                    ? 'Speaking your confirmation...'
-                    : profileKind === 'business'
-                      ? 'Tap the orb to speak tasks or khata entries'
-                      : 'Tap the orb to speak in your language mix'}
-            </span>
-          </div>
-
-          <div className="timer-row" aria-live="polite">
-            <span className={`timer-digits ${isRecording ? 'active' : ''}`}>
-              {formatTimer(elapsedMs)}
-            </span>
-            <span className="timer-cap">/ 00:{String(MAX_RECORDING_SECONDS).padStart(2, '0')}</span>
-            <div className="timer-track" aria-hidden="true">
-              <div className="timer-fill" style={{ width: `${progressPct}%` }} />
-            </div>
-          </div>
-        </div>
-
-        {canScanDocuments && (
-          <div className="doc-upload-stage">
-            <input
-              id="bill-upload-input"
-              ref={fileInputRef}
-              type="file"
-              accept=".pdf,image/png,image/jpeg,image/tiff"
-              className="sr-only"
-              onChange={(e) => void handleDocumentFileChange(e)}
-              disabled={isScanningDoc || isRecording || isProcessing}
-            />
+      {/* Studio Mode Segmented Control */}
+      <div className="capture-studio-head">
+        <span className="eyebrow-tag">Capture studio</span>
+        <div className="segmented-control" role="tablist" aria-label="Capture input mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={captureMode === 'voice'}
+            className={`segmented-pill ${captureMode === 'voice' ? 'is-active' : ''}`}
+            onClick={() => setCaptureMode('voice')}
+            disabled={isRecording}
+          >
+            <Mic size={14} strokeWidth={1.6} />
+            <span>Voice</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={captureMode === 'type'}
+            className={`segmented-pill ${captureMode === 'type' ? 'is-active' : ''}`}
+            onClick={() => setCaptureMode('type')}
+            disabled={isRecording}
+          >
+            <PenLine size={14} strokeWidth={1.6} />
+            <span>Type</span>
+          </button>
+          {canScanDocuments && (
             <button
               type="button"
-              className="doc-upload-button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={isScanningDoc || isRecording || isProcessing}
+              role="tab"
+              aria-selected={captureMode === 'bill'}
+              className={`segmented-pill ${captureMode === 'bill' ? 'is-active' : ''}`}
+              onClick={() => setCaptureMode('bill')}
+              disabled={isRecording}
             >
-              {isScanningDoc ? (
-                <>
-                  <Loader2 className="icon-spin" size={15} strokeWidth={2} />
-                  <span>Scanning...</span>
-                </>
-              ) : (
-                <>
-                  <FileUp size={15} strokeWidth={2} />
-                  <span>Add from bill/notice</span>
-                </>
-              )}
+              <FileUp size={14} strokeWidth={1.6} />
+              <span>Bill / PDF</span>
             </button>
-            <span className="doc-upload-hint">PDF, PNG, JPEG · up to 5 MB</span>
-          </div>
-        )}
+          )}
+        </div>
       </div>
+
+      {/* Hidden file input always mounted for sidebar Quick Action + Bill dropzone */}
+      {canScanDocuments && (
+        <input
+          id="bill-upload-input"
+          ref={fileInputRef}
+          type="file"
+          accept=".pdf,image/png,image/jpeg,image/tiff"
+          className="sr-only"
+          onChange={(e) => void handleDocumentFileChange(e)}
+          disabled={isScanningDoc || isRecording || isProcessing}
+        />
+      )}
+
+      {/* Voice Mode Primary Disc */}
+      {(captureMode === 'voice' || isRecording || isProcessing) && (
+        <div className="capture-primary">
+          <VoiceOrb
+            state={orbState}
+            size="md"
+            disabled={isProcessing || (!isRecording && !isSupported)}
+            onClick={isRecording ? onStopRecording : onStartRecording}
+            showProcessingStages
+            stageLabels={['Listening', 'Sorting', 'Saving']}
+            ariaLabel={
+              isRecording
+                ? 'Stop recording and sort tasks'
+                : isProcessing
+                  ? 'Sorting your voice note'
+                  : 'Start voice recording'
+            }
+          />
+
+          <div className="record-meta">
+            <div className="record-status-line">
+              {isRecording && <span className="rec-tag">REC</span>}
+              <span className="record-status-text">
+                {isRecording
+                  ? 'Listening — tap disc to sort'
+                  : isProcessing
+                    ? 'Sorting your rambl...'
+                    : isPlayingConfirmation
+                      ? 'Speaking your confirmation...'
+                      : profileKind === 'business'
+                        ? 'Tap the disc to speak tasks or khata entries'
+                        : 'Tap the disc to speak in your language mix'}
+              </span>
+            </div>
+
+            <div className="timer-row" aria-live="polite">
+              <span className={`timer-digits ${isRecording ? 'active' : ''}`}>
+                {formatTimer(elapsedMs)}
+              </span>
+              <span className="timer-cap">/ 00:{String(MAX_RECORDING_SECONDS).padStart(2, '0')}</span>
+              <div className="timer-track" aria-hidden="true">
+                <div className="timer-fill" style={{ width: `${progressPct}%` }} />
+              </div>
+            </div>
+          </div>
+
+          {canScanDocuments && (
+            <div className="doc-upload-stage">
+              <button
+                type="button"
+                className="doc-upload-button"
+                onClick={() => setCaptureMode('bill')}
+                disabled={isScanningDoc || isRecording || isProcessing}
+              >
+                {isScanningDoc ? (
+                  <>
+                    <Loader2 className="icon-spin" size={15} strokeWidth={1.7} />
+                    <span>Scanning...</span>
+                  </>
+                ) : (
+                  <>
+                    <FileUp size={15} strokeWidth={1.6} />
+                    <span>Add from bill/notice</span>
+                  </>
+                )}
+              </button>
+              <span className="doc-upload-hint">PDF, PNG, JPEG · up to 5 MB</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Bill / Document Dashed Dropzone */}
+      {canScanDocuments && captureMode === 'bill' && !isRecording && (
+        <button
+          type="button"
+          className={`doc-dropzone ${isDraggingFile ? 'is-dragging' : ''}`}
+          onClick={() => fileInputRef.current?.click()}
+          onDragOver={handleDropzoneDragOver}
+          onDragLeave={handleDropzoneDragLeave}
+          onDrop={handleDropzoneDrop}
+          disabled={isScanningDoc || isProcessing}
+        >
+          <span className="pastel-chip is-blue">
+            {isScanningDoc ? (
+              <Loader2 className="icon-spin" size={18} strokeWidth={1.7} />
+            ) : (
+              <FileUp size={18} strokeWidth={1.6} />
+            )}
+          </span>
+          <p className="doc-dropzone-title">
+            {isScanningDoc
+              ? 'Extracting vendor, amount, and dates...'
+              : 'Drop a bill, receipt, or notice here, or click to browse'}
+          </p>
+          <p className="doc-dropzone-sub">
+            PDF, PNG, JPEG, or TIFF · up to 5 MB · Review card before saving
+          </p>
+        </button>
+      )}
 
       {docError && (
         <div className="doc-error-box" role="alert">
@@ -898,28 +1010,60 @@ export function CaptureDock({
         </motion.div>
       )}
 
-      <form className="text-fallback-form" onSubmit={handleTextSubmit}>
+      <form
+        className={captureMode === 'type' ? 'capture-textarea-wrap' : 'text-fallback-form'}
+        onSubmit={handleTextSubmit}
+      >
         <label htmlFor="rambl-text-input" className="sr-only">
           Type a note if you cannot use the microphone
         </label>
-        <input
-          id="rambl-text-input"
-          type="text"
-          className="text-fallback-input"
-          value={noteText}
-          onChange={(e) => setNoteText(e.target.value)}
-          placeholder={placeholder}
-          maxLength={2000}
-          disabled={isProcessing || isRecording}
-        />
-        <button
-          type="submit"
-          className="text-submit-button"
-          disabled={!noteText.trim() || isProcessing || isRecording}
-        >
-          <span>Sort</span>
-          <ArrowRight size={15} strokeWidth={2} />
-        </button>
+        {captureMode === 'type' ? (
+          <>
+            <textarea
+              id="rambl-text-input"
+              className="studio-textarea"
+              value={noteText}
+              onChange={(e) => setNoteText(e.target.value)}
+              placeholder={placeholder}
+              maxLength={2000}
+              disabled={isProcessing || isRecording}
+            />
+            <div className="studio-textarea-footer">
+              <span className="studio-meta-hint">
+                {noteText.length}/2000 · Type in any of 11 Indian languages or everyday mix
+              </span>
+              <button
+                type="submit"
+                className="briefing-button"
+                disabled={!noteText.trim() || isProcessing || isRecording}
+              >
+                <span>Sort rambl</span>
+                <ArrowRight size={15} strokeWidth={1.8} />
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <input
+              id="rambl-text-input"
+              type="text"
+              className="text-fallback-input"
+              value={noteText}
+              onChange={(e) => setNoteText(e.target.value)}
+              placeholder={placeholder}
+              maxLength={2000}
+              disabled={isProcessing || isRecording}
+            />
+            <button
+              type="submit"
+              className="briefing-button compact-btn"
+              disabled={!noteText.trim() || isProcessing || isRecording}
+            >
+              <span>Sort</span>
+              <ArrowRight size={14} strokeWidth={1.8} />
+            </button>
+          </>
+        )}
       </form>
 
       {pendingFamilyProposal && onConfirmFamilyProposal && onCancelFamilyProposal && (

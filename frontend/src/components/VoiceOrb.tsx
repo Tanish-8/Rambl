@@ -67,20 +67,20 @@ export function VoiceOrb({
     <div className={`voice-orb-wrap is-${size}`}>
       <div className={`voice-orb-stage is-${state}`}>
         <span className="voice-orb-halo" aria-hidden="true" />
-        {(isListening || isSpeaking) && (
+        {isListening && (
           <>
             <motion.span
-              className={`voice-orb-ring ${isSpeaking ? 'is-speaking-ring' : ''}`}
+              className="voice-orb-ring"
               aria-hidden="true"
-              initial={{ scale: 0.96, opacity: 0.55 }}
-              animate={{ scale: 1.34, opacity: 0 }}
+              initial={{ scale: 0.96, opacity: 0.5 }}
+              animate={{ scale: 1.32, opacity: 0 }}
               transition={{ duration: 1.6, repeat: Infinity, ease: 'easeOut' }}
             />
             <motion.span
-              className={`voice-orb-ring ${isSpeaking ? 'is-speaking-ring' : ''}`}
+              className="voice-orb-ring"
               aria-hidden="true"
-              initial={{ scale: 0.96, opacity: 0.4 }}
-              animate={{ scale: 1.52, opacity: 0 }}
+              initial={{ scale: 0.96, opacity: 0.35 }}
+              animate={{ scale: 1.48, opacity: 0 }}
               transition={{ duration: 1.6, delay: 0.55, repeat: Infinity, ease: 'easeOut' }}
             />
           </>
@@ -91,19 +91,19 @@ export function VoiceOrb({
           className={`voice-orb-button is-${state} is-${size}`}
           onClick={onClick}
           disabled={disabled}
-          whileHover={!disabled && !isProcessing ? { scale: 1.04 } : undefined}
-          whileTap={!disabled && !isProcessing ? { scale: 0.96 } : undefined}
+          whileHover={!disabled && !isProcessing ? { scale: 1.03 } : undefined}
+          whileTap={!disabled && !isProcessing ? { scale: 0.97 } : undefined}
           transition={{ type: 'spring', stiffness: 400, damping: 26 }}
           aria-label={ariaLabel}
         >
           {isProcessing ? (
-            <Loader2 className="icon-spin" size={iconSize} strokeWidth={2.1} />
+            <Loader2 className="icon-spin" size={iconSize} strokeWidth={1.7} />
           ) : isListening ? (
-            <Square size={iconSize - 6} fill="currentColor" strokeWidth={2} />
+            <Square size={iconSize - 8} fill="currentColor" strokeWidth={1.6} />
           ) : isSpeaking ? (
-            <Volume2 size={iconSize} strokeWidth={2} />
+            <Volume2 size={iconSize} strokeWidth={1.6} />
           ) : (
-            <Mic size={iconSize} strokeWidth={1.9} />
+            <Mic size={iconSize} strokeWidth={1.6} />
           )}
         </motion.button>
       </div>

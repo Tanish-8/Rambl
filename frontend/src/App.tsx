@@ -765,7 +765,7 @@ export default function App() {
     window.setTimeout(() => {
       document.getElementById('capture-dock')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
       const input = document.getElementById('rambl-text-input')
-      if (input instanceof HTMLInputElement) {
+      if (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement) {
         input.focus()
       }
     }, 60)

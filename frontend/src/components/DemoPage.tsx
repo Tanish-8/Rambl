@@ -3,6 +3,7 @@ import {
   Check,
   Globe,
   Mic,
+  Play,
   ReceiptText,
   SlidersHorizontal,
   Sparkles,
@@ -264,18 +265,34 @@ export default function DemoPage({
             Assigned errands pause for confirmation, appear on everyone&apos;s board within 20s, and
             notify back on Done or Can&apos;t do.
           </p>
-          <div className="demo-mock-frame" aria-label="Illustrative preview of family task">
-            <div className="demo-mock-header">
-              <span>Illustrative preview</span>
-              <span>Family board</span>
+          <div className="chat-preview-panel" aria-label="Illustrative preview of family task thread">
+            <div className="chat-preview-header">
+              <span>Illustrative preview · Family loop</span>
+              <span>Shared board</span>
             </div>
-            <div className="demo-mock-kv">
-              <span>Task</span>
-              <strong>Bring groceries · Assigned by Mom → Tanish</strong>
-            </div>
-            <div className="demo-mock-actions">
-              <span className="demo-mock-btn is-primary">Done</span>
-              <span className="demo-mock-btn">Can&apos;t do</span>
+            <div className="chat-preview-body">
+              <div className="chat-bubble is-out">
+                <div className="chat-voice-row">
+                  <span className="chat-play-mini" aria-hidden="true">
+                    <Play size={11} fill="currentColor" strokeWidth={1.6} />
+                  </span>
+                  <span className="static-waveform" aria-hidden="true">
+                    <span />
+                    <span />
+                    <span />
+                    <span />
+                    <span />
+                    <span />
+                    <span />
+                    <span />
+                  </span>
+                </div>
+                <span className="chat-bubble-meta">0:06 · Code-mix · Mom · 6:15 PM</span>
+              </div>
+              <div className="chat-bubble is-in">
+                <strong>Bring groceries → Tanish · Today</strong>
+                <span className="chat-bubble-meta">Assigned by Mom · Tap Done or Can&apos;t do</span>
+              </div>
             </div>
           </div>
         </article>
