@@ -1978,7 +1978,7 @@ export default function App() {
               </Suspense>
             ) : (
               <>
-                {/* Dashboard Greeting Header (Resolve-style content column title) */}
+                {/* Dashboard Greeting Header */}
                 <header className="dashboard-greeting-bar">
                   <div className="dashboard-greeting-copy">
                     <h1 className="dashboard-greeting-title">

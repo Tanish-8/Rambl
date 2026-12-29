@@ -1,4 +1,4 @@
-export type RamblLogoVariant = 'navy' | 'white' | 'circle'
+type RamblLogoVariant = 'navy' | 'white' | 'circle'
 
 interface RamblLogoProps {
   variant?: RamblLogoVariant

@@ -63,7 +63,6 @@
   --shadow-btn: 0 10px 24px rgba(25, 31, 52, 0.18);
   --font-display: 'Fraunces', Georgia, serif;
   --font-body: 'Inter', system-ui, 'Noto Sans Devanagari', 'Noto Sans Telugu', sans-serif;
-  --font-sans: var(--font-body);
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --container: 1240px;
   --section-y: 120px;
